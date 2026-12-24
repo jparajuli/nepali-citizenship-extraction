@@ -1,0 +1,227 @@
+"""Find labels, then take the text between them as values.
+
+OCR damages labels as well as values, so labels are matched approximately. Anything that merely
+looks like the holder's label (the officer's, spouse's or a parent's line) must never be returned as
+the holder's: a missing field gets reviewed, a wrong one may not.
+"""
+
+import re
+from dataclasses import dataclass, field, replace
+
+from rapidfuzz import fuzz
+
+from .digits import to_latin
+from .text import fold
+
+
+@dataclass
+class Word:
+    text: str
+    conf: float | None = None  # 0-1, None when the input was text
+    box: tuple[int, int, int, int] | None = None  # left, top, right, bottom
+
+
+@dataclass
+class Page:
+    lines: list[list[Word]] = field(default_factory=list)
+    second: "Page | None" = None  # an independent second reading of the same photo
+
+    @property
+    def text(self):
+        return "\n".join(" ".join(w.text for w in line) for line in self.lines)
+
+
+@dataclass
+class Raw:
+    text: str
+    conf: float | None
+    label_score: float
+    box: tuple[int, int, int, int] | None = None
+    digit_conf: float | None = None  # the least certain word with a digit in it
+    agrees: bool | None = None  # did a second reading say the same? None: there was none
+
+
+def page_from_text(text: str) -> Page:
+    return Page([[Word(w) for w in line.split()] for line in text.splitlines() if line.strip()])
+
+
+# key -> labels. Keys starting with "_" are recognised only so they are not mistaken for others.
+_LABELS = {
+    "_header": ["नेपाल सरकार", "श्री ५ को सरकार", "गृह मन्त्रालय", "नागरिकताको प्रमाणपत्र",
+                "नेपाली नागरिकताको प्रमाणपत्र", "Government of Nepal", "Ministry of Home Affairs",
+                "Nepali Citizenship Certificate"],
+    "issuing_office": ["जिल्ला प्रशासन कार्यालय", "इलाका प्रशासन कार्यालय", "जारी गर्ने कार्यालय"],
+    "certificate_number": ["ना.प्र.नं.", "ना.प्र.न.", "नागरिकता प्रमाणपत्र नं.", "नागरिकता नं.", "प्रमाणपत्र नं."],
+    "full_name": ["नाम थर", "नाम, थर", "पूरा नाम थर", "पूरा नाम"],
+    "sex": ["लिङ्ग", "लिंग"],
+    "birth_place": ["जन्म स्थान"],
+    "permanent_address": ["स्थायी बासस्थान", "स्थायी ठेगाना"],
+    "date_of_birth": ["जन्म मिति"],
+    "father_name": ["बाबुको नाम थर", "बाबुको नाम", "पिताको नाम थर", "पिताको नाम"],
+    "mother_name": ["आमाको नाम थर", "आमाको नाम", "माताको नाम थर"],
+    "issue_date": ["जारी मिति", "जारी गरेको मिति"],
+    "_spouse": ["पतिको नाम थर", "पत्नीको नाम थर", "पति/पत्नीको नाम थर", "पति/पत्नीको नाम"],
+    "_relative_address": ["ठेगाना"],
+    "_type": ["नागरिकताको किसिम", "नागरिकताको प्रकार"],
+    "_officer": ["नागरिकता जारी गर्ने अधिकारीको", "जारी गर्ने अधिकारीको नाम थर", "प्रमाणपत्र जारी गर्ने अधिकारी",
+                 "अधिकारीको नाम थर", "अधिकारीको"],
+    "_rank": ["दर्जा", "दस्तखत"],
+    "issuing_office_en": ["District Administration Office", "Area Administration Office", "Issuing Office"],
+    "certificate_number_en": ["Citizenship Certificate No", "Citizenship No", "Certificate No"],
+    "full_name_en": ["Full Name"],
+    "sex_en": ["Sex", "Gender"],
+    "birth_place_en": ["Birth Place", "Place of Birth"],
+    "permanent_address_en": ["Permanent Address"],
+    "date_of_birth_en": ["Date of Birth (AD)", "Date of Birth"],
+    "father_name_en": ["Father's Name"],
+    "mother_name_en": ["Mother's Name"],
+    "issue_date_en": ["Date of Issue", "Issue Date"],
+    "_spouse_en": ["Spouse's Name", "Husband's Name", "Wife's Name"],
+    "_officer_en": ["Issuing Officer", "Officer's Name"],
+}
+_FORMS = [(key, fold(lab), len(lab.split())) for key, labs in _LABELS.items() for lab in labs]
+_RELATIVES = {"father_name", "mother_name", "_spouse", "father_name_en", "mother_name_en", "_spouse_en"}
+_OFFICER = {"_officer", "_officer_en"}
+_KEEPS_CONTEXT = {"_relative_address", "_type", "_rank"}
+_MULTILINE = {"birth_place", "permanent_address", "date_of_birth", "issue_date"}
+_MAX_LINES = 3
+
+
+@dataclass
+class _Anchor:
+    key: str
+    line: int
+    start: int
+    end: int
+    score: float
+
+
+def _split_colons(lines):
+    out = []
+    for line in lines:
+        words = []
+        for w in line:
+            # A visarga at the end of a word is nearly always a misread colon here.
+            text = re.sub(r"ः$", ":", w.text)
+            for part in re.findall(r"[^:：]*[:：]+|[^:：]+", text):
+                words.append(Word(part, w.conf, w.box))
+        out.append(words)
+    return out
+
+
+def _cutoff(form):
+    if form.isascii():
+        return 88
+    return 78 if len(form) >= 8 else 80
+
+
+def _anchors(lines):
+    found = []
+    for li, line in enumerate(lines):
+        folded = [fold(w.text) for w in line]
+        for start in range(len(line)):
+            if not folded[start]:
+                continue
+            joined = ""
+            for end in range(start, min(start + 7, len(line))):
+                joined += folded[end]
+                if len(joined) > 40:
+                    break
+                for key, form, _ in _FORMS:
+                    if abs(len(form) - len(joined)) > 4:
+                        continue
+                    score = fuzz.ratio(joined, form)
+                    if score >= _cutoff(form):
+                        found.append((score * len(form), _Anchor(key, li, start, end + 1, score / 100)))
+                if line[end].text.endswith((":", "：")):
+                    break  # a label never runs past its colon
+    found.sort(key=lambda x: (-x[0], x[1].end - x[1].start))
+    taken, out = set(), []
+    for _, a in found:
+        cells = {(a.line, i) for i in range(a.start, a.end)}
+        if not cells & taken:
+            taken |= cells
+            out.append(a)
+    return sorted(out, key=lambda a: (a.line, a.start))
+
+
+def _clean(words):
+    text = " ".join(w.text for w in words)
+    return re.sub(r"\s+", " ", text).strip(" \t:：.,;|।-–—_'\"")
+
+
+def _value(lines, a, nxt):
+    """Words after the anchor, up to the next anchor."""
+    multi = a.key.removesuffix("_en") in _MULTILINE
+    end_line, end_col = (nxt.line, nxt.start) if nxt else (len(lines), 0)
+    rows = []
+    for li in range(a.line, min(a.line + _MAX_LINES, len(lines))):
+        if li > end_line or (li == end_line and end_col == 0):
+            break
+        row = lines[li][a.end if li == a.line else 0: end_col if li == end_line else None]
+        if _clean(row):
+            rows.append(row)
+            if not multi:
+                break
+    return [w for row in rows for w in row]
+
+
+def _box(words):
+    boxes = [w.box for w in words if w.box]
+    if not boxes:
+        return None
+    ls, ts, rs, bs = zip(*boxes)
+    return min(ls), min(ts), max(rs), max(bs)
+
+
+def _conf(words):
+    confs = [w.conf for w in words if w.conf is not None and fold(w.text)]
+    if not confs:
+        return None
+    # One badly read word makes the whole field wrong, so the weakest word counts for half.
+    return round((sum(confs) / len(confs) + min(confs)) / 2, 3)
+
+
+def extract(page: Page) -> dict[str, Raw]:
+    first = _extract(page)
+    if page.second is None:
+        return first
+    second = _extract(page.second)
+    out = {}
+    for key in {**first, **second}:
+        a, b = first.get(key), second.get(key)
+        best = max((r for r in (a, b) if r), key=lambda r: (r.conf or 0) * r.label_score)
+        same = bool(a and b) and fold(to_latin(a.text)) == fold(to_latin(b.text))
+        out[key] = replace(best, agrees=same)
+    return out
+
+
+def _extract(page: Page) -> dict[str, Raw]:
+    lines = _split_colons(page.lines)
+    anchors = _anchors(lines)
+    out, context = {}, None
+    for i, a in enumerate(anchors):
+        nxt = anchors[i + 1] if i + 1 < len(anchors) else None
+        base = a.key.removesuffix("_en")
+        skip = False
+        if base == "full_name":
+            before = anchors[i - 1] if i and anchors[i - 1].line == a.line else None
+            loose = "" if before else "".join(fold(w.text) for w in lines[a.line][: a.start])
+            # "????? नाम थर" is somebody's name, but not knowably the holder's.
+            skip = context == "officer" or len(loose) >= 2
+        elif base == "certificate_number":
+            skip = context == "relative"
+        if a.key in _RELATIVES:
+            context = "relative"
+        elif a.key in _OFFICER:
+            context = "officer"
+        elif a.key not in _KEEPS_CONTEXT and not skip:
+            context = None
+        if skip or a.key.startswith("_") or a.key in out:
+            continue
+        words = _value(lines, a, nxt)
+        text = _clean(words)
+        if text:
+            out[a.key] = Raw(text, _conf(words), a.score, _box(words), min(
+                (w.conf for w in words if w.conf is not None and re.search(r"\d", w.text)), default=None))
+    return out

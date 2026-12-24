@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Citizenship certificate review</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Citizenship certificate review</h1>
+  <p>Runs on this machine. Nothing you add here is stored or sent elsewhere.</p>
+</header>
+<main>
+  <form id="form">
+    <div class="tabs" role="group" aria-label="Input">
+      <button type="button" data-mode="photo" aria-pressed="true">Photos</button>
+      <button type="button" data-mode="text" aria-pressed="false">Text</button>
+    </div>
+    <div id="photo">
+      <label class="drop">Front <input type="file" name="front" accept="image/jpeg,image/png,image/webp,image/tiff"></label>
+      <label class="drop">Back (optional) <input type="file" name="back" accept="image/jpeg,image/png,image/webp,image/tiff"></label>
+    </div>
+    <div id="text" hidden>
+      <label>Front<textarea name="front_text" lang="ne" rows="13" maxlength="20000" spellcheck="false"></textarea></label>
+      <label>Back (optional)<textarea name="back_text" rows="4" maxlength="20000" spellcheck="false"></textarea></label>
+      <button type="button" id="sample" class="quiet">Fill in an invented sample</button>
+    </div>
+    <label class="row">Mask identifiers
+      <select name="mask">
+        <option value="">Nothing</option>
+        <option value="ids">Number and date of birth</option>
+        <option value="full">Also names and address</option>
+      </select>
+    </label>
+    <button id="go">Extract fields</button>
+    <p id="msg" role="status"></p>
+  </form>
+  <section id="result" hidden aria-label="Result">
+    <div class="bar">
+      <h2 id="summary" tabindex="-1"></h2>
+      <button type="button" id="save" class="quiet">Download JSON</button>
+    </div>
+    <div id="pictures"></div>
+    <ul id="fields"></ul>
+    <details><summary>All checks</summary><ul id="checks"></ul></details>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,294 @@
+"""Raw text -> normalised fields -> checks -> result."""
+
+import re
+from datetime import date, datetime, timedelta, timezone
+
+from rapidfuzz import fuzz
+
+from .bs import BSDate, from_ad, parse_ad, parse_bs
+from .digits import repair, to_latin
+from .extract import Page, Raw, extract, page_from_text
+from .gazetteer import BY_NAME, expand_kind, match_district, match_municipality
+from .text import fold
+
+REVIEW_BELOW = 0.80
+DIGITS_BELOW = 0.90  # nothing else catches a wrong but plausible digit
+MIN_AGE = 16   # citizenship by descent is issued from 16
+MAX_AGE = 120
+
+FIELDS = {
+    "certificate_number": "Certificate number",
+    "full_name": "Full name",
+    "sex": "Sex",
+    "birth_place": "Place of birth",
+    "permanent_address": "Permanent address",
+    "date_of_birth": "Date of birth",
+    "father_name": "Father's name",
+    "mother_name": "Mother's name",
+    "issuing_office": "Issuing office",
+    "issue_date": "Issue date",
+}
+_SEX = {"महिला": "Female", "स्त्री": "Female", "पुरुष": "Male", "पुरूष": "Male", "अन्य": "Other",
+        "female": "Female", "male": "Male", "other": "Other"}
+_NEPAL = timezone(timedelta(hours=5, minutes=45))
+
+
+def process_text(front: str = "", back: str = "", today: date | None = None) -> dict:
+    return process_pages(page_from_text(front), page_from_text(back), today)
+
+
+def process_pages(front: Page | None, back: Page | None = None, today: date | None = None) -> dict:
+    today = today or datetime.now(_NEPAL).date()
+    raws: dict[str, tuple[Raw, str]] = {}
+    for side, page in (("front", front), ("back", back)):
+        for key, raw in extract(page).items() if page else ():
+            raws.setdefault(key, (raw, side))
+    checks = _Checks()
+    fields = {key: _field(key, raws, checks, today) for key in FIELDS}
+    _cross_checks(fields, raws, checks, today)
+
+    for key, f in fields.items():
+        if f["value"] is None and not f["text"]:
+            f["reasons"].append("Not found")
+        else:
+            raw = (raws.get(key) or raws.get(key + "_en"))[0]
+            if raw.agrees is False:
+                f["reasons"].append("Two readings of the photo differ")
+            elif f["confidence"] < REVIEW_BELOW:
+                f["reasons"].append("Low confidence")
+            elif raw.digit_conf is not None and raw.digit_conf < DIGITS_BELOW:
+                f["reasons"].append("Digits not clear enough")
+        f["reasons"] += [c["message"] for c in checks.items if key in c["fields"] and c["status"] in ("warn", "fail")]
+        f["review"] = bool(f["reasons"])
+    return {
+        "fields": fields,
+        "checks": checks.items,
+        "needs_review": any(f["review"] for f in fields.values()),
+        "masked": None,
+    }
+
+
+class _Checks:
+    """Messages never repeat a value, so a masked result can keep them."""
+
+    def __init__(self):
+        self.items = []
+
+    def add(self, id, ok, message, *fields, bad="fail"):
+        status = "ok" if ok else bad
+        self.items.append({"id": id, "status": status, "message": message, "fields": list(fields)})
+
+
+def _field(key, raws, checks, today):
+    raw, side = raws.get(key) or raws.get(key + "_en") or (None, None)
+    english = key not in raws
+    out = {"label": FIELDS[key], "text": raw.text if raw else None, "value": None, "confidence": 0.0,
+           "review": False, "reasons": [], "side": side, "box": raw.box if raw else None}
+    if not raw:
+        return out
+    match = 1.0
+    numeric = raw.text
+    if key in ("birth_place", "permanent_address"):
+        tail = _WARD_TAIL.search(raw.text)
+        numeric = tail.group(1) if tail else ""
+    elif key not in ("certificate_number", "date_of_birth", "issue_date"):
+        numeric = ""
+    if repair(numeric)[1]:
+        checks.add(f"{key}_digits", False, "Some digits were unclear and were guessed from their shape", key, bad="warn")
+    if key == "certificate_number":
+        out["value"] = _number(raw.text)
+        if out["value"]:
+            _number_format(out["value"], checks)
+        else:
+            checks.add("certificate_number_format", False, "No number could be read", key)
+    elif key == "sex":
+        out["value"] = _sex(raw.text)
+        checks.add("sex_known", out["value"] is not None, "Sex is Female, Male or Other", key)
+    elif key in ("birth_place", "permanent_address"):
+        out["value"], match = _address(raw.text, key, checks)
+    elif key in ("date_of_birth", "issue_date"):
+        out["value"] = _date(raw.text, key, english, checks, today)
+    elif key == "issuing_office":
+        m = _find_district(raw.text)
+        out["value"], match = ({"en": m.en, "ne": m.ne}, m.score) if m else (None, 0.0)
+        checks.add("issuing_office_known", m is not None, "Issuing office names a known district", key)
+    else:
+        out["value"] = raw.text
+        letters = re.sub(r"[\s.\-]", "", raw.text)
+        ok = bool(re.fullmatch(r"[A-Za-z']+" if english else r"[\u0900-\u0963\u200c\u200d]+", letters)) and len(letters) > 1
+        checks.add(f"{key}_text", ok, "Name contains only letters", key, bad="warn")
+    if key == "full_name" and not english and "full_name_en" in raws:
+        out["latin"] = raws["full_name_en"][0].text
+    if out["value"] is None:
+        match = 0.0
+    out["confidence"] = round((1.0 if raw.conf is None else raw.conf) * raw.label_score * match, 3)
+    return out
+
+
+def _number(text):
+    text = repair(text)[0]
+    if not re.search(r"\d", text):
+        return None
+    # Anything unreadable stays in, so the format check sees it.
+    n = re.sub(r"[–—/.]", "-", re.sub(r"\s+", "", text))
+    return re.sub(r"-+", "-", n).strip("-")[:40]
+
+
+def _number_format(n, checks):
+    checks.add("certificate_number_format", bool(re.fullmatch(r"\d{2}-\d{2}-\d{2}-\d{5}", n)),
+               "Number has the DD-DD-YY-NNNNN form (older certificates may differ)", "certificate_number", bad="warn")
+
+
+def _sex(text):
+    for word in re.split(r"[\s/,]+", text):
+        for name, value in _SEX.items():
+            if fold(word) == fold(name):
+                return value
+    best = max(((fuzz.ratio(fold(text), fold(n)), v) for n, v in _SEX.items() if not n.isascii()), default=(0, None))
+    return best[1] if best[0] >= 75 else None
+
+
+def _find_district(text):
+    """The best district named anywhere in a short text."""
+    words = [w for w in re.split(r"[\s,:/().]+", text) if w]
+    best = None
+    for n in (2, 1):
+        for i in range(len(words) - n + 1):
+            m = match_district(" ".join(words[i:i + n]))
+            if m and (best is None or m.score > best.score):
+                best = m
+    return best
+
+
+_WARD_TAIL = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?[\s.:\-]*(\S+)\s*$", re.I)
+_WARD = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?\s*[.:]*\s*[:\-]?\s*(\d{1,2})(?!\d)", re.I)
+_VDC = re.compile(r"गा\s*\.?\s*वि\s*\.?\s*स\b\.?|गाउँ\s*विकास\s*समिति|\bV\.?\s*D\.?\s*C\b\.?", re.I)
+_FORM_KINDS = re.compile(r"(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:")
+
+
+def _address(text, key, checks):
+    latin = to_latin(text)
+    tail = _WARD_TAIL.search(latin)
+    if tail:
+        latin = latin[: tail.start(1)] + repair(tail.group(1))[0]
+    ward = _WARD.search(latin)
+    ward_no = int(ward.group(1)) if ward else None
+    head = latin[: ward.start()] if ward else latin
+
+    district, rest = None, head
+    m = re.search(r"(?:जिल्ला|District)\s*:?\s*", head, re.I)
+    tail = head[m.end():] if m else head
+    tokens = [(t.group(), t.end()) for t in re.finditer(r"[^\s,:]+", tail)]
+    # Prefer two words ("नवलपरासी पूर्व"); without a district label, only the first words may be one.
+    options = []
+    for n in (2, 1):
+        if len(tokens) >= n:
+            hit = match_district(" ".join(t for t, _ in tokens[:n]))
+            if hit:
+                options.append((hit.score, n, hit))
+    if options:
+        _, n, district = max(options, key=lambda o: (o[0], o[1]))
+        rest = tail[tokens[n - 1][1]:]
+    elif m and tokens:
+        rest = tail[tokens[0][1]:]
+    checks.add(f"{key}_district", district is not None and not district.ambiguous,
+               "District is ambiguous: it was split in 2074 BS" if district and district.ambiguous
+               else "District is one of the 77 official districts",
+               key, bad="warn" if district else "fail")
+
+    # Printed forms list the kinds before the name: "न.पा./गा.पा.: गोदावरी"
+    rest = _FORM_KINDS.sub(" ", rest)
+    local = re.sub(r"\s+", " ", rest).strip(" ,.:-/")
+    unit = None
+    vdc = bool(_VDC.search(local))
+    if local and district and not vdc:
+        unit = match_municipality(local, district.en)
+    if vdc:
+        checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS",
+                   key, bad="info")
+    else:
+        checks.add(f"{key}_municipality", unit is not None, "Municipality belongs to the district", key, bad="warn")
+    checks.add(f"{key}_ward", ward_no is not None and 1 <= ward_no <= 35, "Ward number is between 1 and 35", key, bad="warn")
+
+    value = None
+    if district:
+        d = BY_NAME.get(district.en)
+        value = {
+            "district": {"en": district.en, "ne": district.ne},
+            "province": {"en": d.province_en, "ne": d.province_ne} if d else None,
+            "municipality": {"en": unit.en, "ne": unit.ne} if unit else ({"en": None, "ne": expand_kind(local)} if local else None),
+            "ward": ward_no,
+        }
+    match = (district.score if district else 0) * (unit.score if unit else 1)
+    return value, match
+
+
+def _date(text, key, english, checks, today):
+    name = FIELDS[key]
+    parts = parse_ad(text) if english else parse_bs(repair(text)[0])
+    if parts is None:
+        checks.add(f"{key}_valid", False, f"{name} could not be read", key)
+        return None
+    try:
+        ad = date(*parts) if english else BSDate(*parts).to_ad()
+        bs = from_ad(ad)
+    except ValueError:
+        checks.add(f"{key}_valid", False, f"{name} does not exist in the calendar", key)
+        return None
+    checks.add(f"{key}_valid", ad <= today, f"{name} is a real date and not in the future", key)
+    return {"bs": str(bs), "ad": ad.isoformat()}
+
+
+def _bs(f):
+    return BSDate(*map(int, f["value"]["bs"].split("-"))) if f["value"] else None
+
+
+def _cross_checks(fields, raws, checks, today):
+    dob, issued = _bs(fields["date_of_birth"]), _bs(fields["issue_date"])
+    if dob and issued:
+        age = issued.year - dob.year - ((issued.month, issued.day) < (dob.month, dob.day))
+        checks.add("age_at_issue", MIN_AGE <= age <= MAX_AGE, f"Holder was at least {MIN_AGE} when it was issued",
+                   "date_of_birth", "issue_date")
+
+    number = fields["certificate_number"]["value"]
+    m = re.fullmatch(r"\d{2}-\d{2}-(\d{2})-\d{5}", number or "")
+    if m and issued:
+        checks.add("certificate_number_year", int(m.group(1)) == issued.year % 100,
+                   "Year inside the number matches the issue date (copies may differ)",
+                   "certificate_number", "issue_date", bad="warn")
+
+    office, home = fields["issuing_office"]["value"], fields["permanent_address"]["value"]
+    if office and home:
+        a, b = office["en"], home["district"]["en"]
+        checks.add("office_district", a.startswith(b) or b.startswith(a),
+                   "Issuing office is in the permanent-address district (people move, and copies can be issued elsewhere)",
+                   "issuing_office", "permanent_address", bad="warn")
+
+    # Two printed sides of the same certificate must say the same thing.
+    def both(key, read_en):
+        if key in raws and key + "_en" in raws and fields[key]["value"] is not None:
+            other = read_en(raws[key + "_en"][0].text)
+            checks.add(f"sides_{key}", other == fields[key]["value"], f"{FIELDS[key]} is the same on both sides", key)
+
+    def ad_value(text):
+        return _date(text, "date_of_birth", True, _Checks(), today)
+
+    both("certificate_number", _number)
+    both("sex", _sex)
+    both("date_of_birth", ad_value)
+    for key in ("birth_place", "permanent_address"):
+        both(key, lambda text, key=key: _address(text, key, _Checks())[0])
+
+
+def process_images(front: bytes | None, back: bytes | None = None, engine=None, today: date | None = None):
+    """Returns (result, {side: cleaned image})."""
+    from .ocr import Tesseract, read_photo
+
+    engine = engine or Tesseract()
+    pages, images = {}, {}
+    for side, data in (("front", front), ("back", back)):
+        if data:
+            pages[side], images[side] = read_photo(data, engine)
+    result = process_pages(pages.get("front"), pages.get("back"), today)
+    result["engine"] = engine.name
+    return result, images

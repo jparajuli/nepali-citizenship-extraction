@@ -1,1 +1,128 @@
-# nepali-citizenship-extraction
+# Nepali citizenship certificate extraction
+
+Reads a photo of a नागरिकताको प्रमाणपत्र and returns checked, structured data, with a clear list of
+what a person should look at. A [MounTech Solution](https://mountech.com.np/) project for KYC,
+telecom onboarding, land and revenue offices and social-security enrolment.
+
+Everything runs on your own machine. There are no outside calls, nothing is stored, and photos are
+never written to disk.
+
+![Review page showing an invented certificate](docs/images/review.png)
+
+## What it does
+
+- **Reads** front (Nepali) and back (English): certificate number, full name, sex, place of birth,
+  permanent address, date of birth, parents' names, issuing office and issue date.
+- **Normalises** Nepali digits, BS dates with the exact AD date, and names of all 77 districts and
+  753 local units.
+- **Validates**: real calendar dates, age 16 or over at issue, municipality within district, issuing
+  office against permanent address, year inside the number against issue date, front against back.
+- **Flags** anything unclear. Each photo is read twice in different ways; if the readings differ, a
+  person is asked. It never silently rejects or corrects.
+- **Masks** identifiers on request: `ids` hides the number (except the last four digits) and date of
+  birth; `full` also hides names and everything in an address below the district.
+
+## Run it
+
+With Docker:
+
+```bash
+docker build -t nagarikta .
+```
+
+```bash
+docker run --rm --read-only -p 127.0.0.1:8000:8000 nagarikta
+```
+
+Or directly (Python 3.11+, Ubuntu or Debian):
+
+```bash
+sudo apt-get install tesseract-ocr tesseract-ocr-nep
+```
+
+```bash
+pip install .
+```
+
+```bash
+nagarikta serve
+```
+
+Then open <http://127.0.0.1:8000>. There is no login: keep it on one machine, or put it behind your
+own sign-in and HTTPS before sharing it on a network.
+
+Command line:
+
+```bash
+nagarikta read front.jpg --back back.jpg --mask ids
+```
+
+API:
+
+```bash
+curl -F front=@front.jpg -F back=@back.jpg -F mask=ids http://127.0.0.1:8000/api/extract
+```
+
+Each field comes back as:
+
+```json
+{
+  "label": "Date of birth",
+  "text": "साल २०५५ महिना ०४ गते १२",
+  "value": {"bs": "2055-04-12", "ad": "1998-07-28"},
+  "confidence": 0.95,
+  "review": false,
+  "reasons": [],
+  "side": "front",
+  "box": [780, 900, 1310, 950]
+}
+```
+
+`needs_review` at the top level is true if any field needs a look.
+
+## Accuracy
+
+Measured on **synthetic** certificates photographed in simulation (angle, uneven light, blur, noise,
+JPEG), front side only, using a set kept apart from the one used during development. **These are not
+results on real certificates**, which have stamps, wear, handwriting and other layouts. Expect lower
+accuracy until it has been measured on your own documents.
+
+| Field | Fully correct | Wrong and not flagged | Right but flagged |
+|---|--:|--:|--:|
+| Certificate number | 93.0% | 0.0% | 30.0% |
+| Full name | 100.0% | 0.0% | 1.0% |
+| Sex | 100.0% | 0.0% | 0.0% |
+| Place of birth | 99.0% | 1.0% | 7.0% |
+| Permanent address | 100.0% | 0.0% | 9.0% |
+| Date of birth | 98.0% | 1.0% | 15.0% |
+| Father's name | 100.0% | 0.0% | 4.0% |
+| Mother's name | 100.0% | 0.0% | 3.0% |
+| Issuing office | 100.0% | 0.0% | 0.0% |
+| Issue date | 99.0% | 0.0% | 9.0% |
+| All fields | 98.9% | 0.2% | 7.8% |
+
+100 certificates, 10 fields each.
+
+Reproduce with `python tools/evaluate.py --count 100 --seed 1000`
+(needs the fonts listed in `.github/workflows/ci.yml`).
+
+## Limits
+
+- **Handwriting is not reliable.** The OCR engine is made for print. Handwritten fields should be
+  expected to fail or be flagged. A better reader can be added by implementing `OcrEngine` in
+  `src/nagarikta/ocr.py`; it needs a model trained on real, consented, labelled samples.
+- A digit can be misread the same way twice, for example ५ as ९ in some fonts. Including the back of
+  the certificate catches this for the fields printed on both sides.
+- It does not detect forgeries or check any government register.
+- The district code inside the certificate number is not checked: no official list was found to check
+  it against.
+- Undivided Nawalparasi and Rukum are flagged as ambiguous. Old VDC names are kept as written.
+
+## Develop
+
+```bash
+pip install -e ".[dev]" && pytest
+```
+
+`python tools/synth.py out/` makes invented certificates to try. **Never commit a real certificate**;
+images are git-ignored for that reason.

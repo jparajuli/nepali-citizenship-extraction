@@ -1,0 +1,9 @@
+# Third-party data
+
+- `src/nagarikta/data/bs_months.csv`: BS month lengths from
+  [nepali-datetime](https://github.com/arneec/nepali-datetime), MIT License. Compared with
+  [bikram](https://pypi.org/project/bikram/) 2.1.4: identical for 2000-2081 BS and 2083-2086 BS.
+  They differ for 2082, where this table gives Baisakh 31 days, and for 2087, still in the future.
+- `src/nagarikta/data/places.json`: provinces, districts and local units from
+  [py-nepali](https://github.com/opensource-nepal/py-nepali) 1.2.0, MIT License, with small spelling and
+  spacing fixes.
