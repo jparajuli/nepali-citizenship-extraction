@@ -107,3 +107,15 @@ def test_page_has_no_outside_links():
         body = client.get("/" + name)
         assert body.status_code == 200
         assert "http://" not in body.text and "https://" not in body.text
+
+
+def test_endless_reading_is_stopped(tmp_path, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.write_text("#!/bin/sh\nexec sleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(ocr, "_TIMEOUT", 0.3)
+    app = TestClient(create_app(ocr.Tesseract(command=str(slow))))
+    buf = io.BytesIO()
+    Image.new("L", (400, 400)).save(buf, "PNG")
+    r = app.post("/api/extract", files={"front": ("a.png", buf.getvalue())})
+    assert r.status_code == 422 and "too much noise" in r.json()["detail"]

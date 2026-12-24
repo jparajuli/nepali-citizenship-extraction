@@ -15,7 +15,7 @@ MAX_PIXELS = 60_000_000
 _LONG_SIDE = 2200
 _SECOND_SIDE = 1700
 _BORDER = 20
-_TIMEOUT = 60
+_TIMEOUT = 15  # seconds; a readable certificate takes about one
 
 
 class ImageError(ValueError):
@@ -118,7 +118,7 @@ class Tesseract:
         except FileNotFoundError as e:
             raise OcrUnavailable("Tesseract is not installed.") from e
         except subprocess.TimeoutExpired as e:
-            raise OcrUnavailable("Reading the image took too long.") from e
+            raise ImageError("This photo has too much noise or background detail to read. Take a closer, sharper one.") from e
         if run.returncode:
             raise OcrUnavailable(f"Tesseract failed. Check that the language data for {lang} is installed.")
         return _page_from_tsv(run.stdout.decode("utf-8", "replace"))
