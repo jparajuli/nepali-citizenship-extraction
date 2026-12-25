@@ -34,7 +34,7 @@ function mount(root) {
     el("p", { className: "nc-title" }, "Try it: pick an invented certificate"),
     el("div", { className: "nc-samples" }, ...samples),
     el("div", { className: "nc-own" }, el("label", {}, "Or your own photo, front", inputs[0]), el("label", {}, "Back (optional)", inputs[1])),
-    el("p", { className: "nc-note" }, "Photos are read inside your browser and never leave this device. The first run downloads the reader (about 4 MB). Made for printed certificates, not handwriting."),
+    el("p", { className: "nc-note" }, "Photos are read inside your browser and never leave this device. The first run downloads the reader (about 6 MB). Made for printed certificates, not handwriting."),
     status, pictures, out);
 
   let last = null, run = 0;

@@ -25,7 +25,7 @@ def value_of(key, f):
     if v is None:
         return None
     if key in ("birth_place", "permanent_address"):
-        return {"district": v["district"]["en"], "municipality": (v["municipality"] or {}).get("en"), "ward": v["ward"]}
+        return {"district": v["district"]["en"], "municipality": (lambda m: m.get("en") or m.get("ne"))(v["municipality"] or {}), "ward": v["ward"]}
     if key == "issuing_office":
         return v["en"]
     if key in ("date_of_birth", "issue_date"):
@@ -42,10 +42,13 @@ def make(job):
         # These carry a three-digit year in the number, and no issue date on the front.
         a, b, _, d = p["certificate_number"].split("-")
         p["certificate_number"] = f"{a}-{b}-{p['issue_date'].year % 1000:03d}-{d}"
-    front = synth.photograph(synth.front_layered(p, font, rng) if layout == "layered" else synth.front(p, font), rng, turn)
+    if layout == "typed":
+        synth.make_older(p, rng)
+    draw = {"layered": synth.front_layered, "typed": synth.front_typed}.get(layout)
+    front = synth.photograph(draw(p, font, rng) if draw else synth.front(p, font), rng, turn)
     back = synth.photograph(synth.back(p), rng, turn) if sides == 2 else None
     t = synth.truth(p)
-    if layout == "layered":
+    if layout != "plain":
         t["issue_date"] = None
     return font, front, back, t
 
@@ -65,7 +68,8 @@ def main():
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--sides", type=int, default=1, choices=(1, 2))
     a.add_argument("--turn", type=int, default=0, choices=range(4), help="quarter turns")
-    a.add_argument("--layout", choices=("plain", "layered"), default="plain", help="layered: like a real 2060s certificate")
+    a.add_argument("--layout", choices=("plain", "layered", "typed"), default="plain",
+                   help="layered: like a real 2060s certificate; typed: an older form filled in on dotted lines")
     a.add_argument("--errors", action="store_true")
     a.add_argument("--export", type=Path, metavar="FOLDER", help="only write the fronts, for evaluate_browser.mjs")
     a.add_argument("--browser", type=Path, metavar="FOLDER", help="score the results evaluate_browser.mjs left there")

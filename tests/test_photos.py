@@ -59,6 +59,23 @@ def test_layered_certificate():
 
 
 @needs_ocr
+def test_older_typed_certificate():
+    """Worn ink, dotted lines, answers typed above them, and a number that stands between two lines."""
+    rng = random.Random(7500)
+    p = synth.person(rng)
+    synth.make_older(p, rng)
+    f = client.post("/api/extract", files={"front": ("a.jpg", synth.photograph(synth.front_typed(p, "sans", rng), rng, 0))}).json()["fields"]
+    t = synth.truth(p)
+    assert f["certificate_number"]["value"] == p["certificate_number"]
+    assert f["certificate_number"]["review"]
+    assert f["full_name"]["value"] == t["full_name"]
+    assert f["father_name"]["value"] == t["father_name"]
+    assert f["date_of_birth"]["value"]["bs"] == t["date_of_birth"]
+    home = f["permanent_address"]["value"]
+    assert (home["district"]["en"], home["municipality"]["ne"], home["ward"]) == (p["permanent_address"][0].en, *p["permanent_address"][1:])
+
+
+@needs_ocr
 def test_masked_photo_returns_no_picture(person):
     r = client.post("/api/extract", files={"front": ("a.jpg", photo(person))}, data={"images": "true", "mask": "full"})
     assert "images" not in r.json()

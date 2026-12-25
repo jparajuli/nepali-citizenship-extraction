@@ -1,12 +1,13 @@
 """Raw text -> normalised fields -> checks -> result."""
 
 import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from rapidfuzz import fuzz
 
 from .bs import BSDate, from_ad, parse_ad, parse_bs
-from .digits import repair, to_latin
+from .digits import repair, to_devanagari, to_latin
 from .extract import Page, Raw, extract, page_from_text
 from .gazetteer import BY_NAME, expand_kind, match_district, match_municipality
 from .text import fold
@@ -41,8 +42,9 @@ def process_pages(front: Page | None, back: Page | None = None, today: date | No
     today = today or datetime.now(_NEPAL).date()
     raws: dict[str, tuple[Raw, str]] = {}
     for side, page in (("front", front), ("back", back)):
-        for key, raw in extract(page, _meaning).items() if page else ():
+        for key, raw in extract(page, _meaning, _parts).items() if page else ():
             raws.setdefault(key, (raw, side))
+    _family_name(raws)
     checks = _Checks()
     fields = {key: _field(key, raws, checks, today) for key in FIELDS}
     _cross_checks(fields, raws, checks, today)
@@ -121,10 +123,12 @@ def _field(key, raws, checks, today):
         out["value"], match = ({"en": m.en, "ne": m.ne}, m.score) if m else (None, 0.0)
         checks.add("issuing_office_known", m is not None, ("Issuing office names a known district", "Issuing office does not name a known district"), key)
     else:
-        out["value"] = raw.text
-        letters = re.sub(r"[\s.\-]", "", raw.text)
+        out["value"] = " ".join(re.sub(r"[,!]", " ", raw.text).split())  # these are specks
+        letters = re.sub(r"[\s.\-]", "", out["value"])
         ok = bool(re.fullmatch(r"[A-Za-z']+" if english else r"[\u0900-\u0963\u200c\u200d]+", letters)) and len(letters) > 1
         checks.add(f"{key}_text", ok, ("Name contains only letters", "Name contains something other than letters"), key, bad="warn")
+        if not english and re.search(_STARTS_JNY, raw.text):
+            checks.add(f"{key}_first_letter", False, "A name beginning with ज्ञ may have been read as ज", key, bad="warn")
         if re.search(_ENDS_NG, raw.text):
             checks.add(f"{key}_spelling", False, "A surname ending in ङ may have been read as ड", key, bad="warn")
     if key == "full_name" and not english and "full_name_en" in raws:
@@ -136,7 +140,56 @@ def _field(key, raws, checks, today):
 
 
 _ENDS_NG = r"(?:गुरु|तामा|खालि)ड(?![\u0900-\u097f])"
+_STARTS_JNY = r"(?<![\u0900-\u097f])जान(?:[ेुी]|(?![\u0900-\u097f]))"  # ज्ञानेन्द्र, ज्ञानु, ज्ञानी, ज्ञान
 _USUAL_NUMBER = re.compile(r"\d{2}-\d{2}-\d{2,3}-\d{5}")
+
+
+# The words between the numbers of a date may be misread themselves.
+_OLD_DATE = re.compile(r"^[^\u0900-\u097f\w]*(\S*?\d\S*?)\s*[सपञ]ा[लत][^\u0900-\u097f\w]*(.*?)[^\u0900-\u097f\w]*[मस][हि]ि?ह?[नच]ा[^\u0900-\u097f\w]*(.*?)$")
+
+
+def _parts(key, text):
+    """The parts of a date written "२०३५ साल ०३ महिना ०७ गते", or of an address on an old form.
+
+    A part that cannot be right is None. Returns None if the text is neither.
+    """
+    if key == "date_of_birth":
+        m = _OLD_DATE.search(to_latin(text))
+        if not m:
+            return None
+        found = []
+        for part, size, low, high in zip(m.groups(), (4, 2, 2), (1970, 1, 1), (2100, 12, 32)):
+            number = re.match(rf"\d{{{size}}}(?!\d)", repair(re.split(r"\s*(?:ग?त)", part)[0])[0])
+            good = number and low <= int(number.group()) <= high
+            found.append(to_devanagari(number.group()) + (" साल" if size == 4 else "") if good else None)
+        return [found[0], found[1] and found[1] + " महिना", found[2] and found[2] + " गते"]
+    if key in ("birth_place", "permanent_address"):
+        kinds = _OLD_KINDS.search(text)
+        rest = text[kinds.end():] if kinds else ""
+        value = _address(text, key, _Checks())[0]
+        ward = _WARD.search(to_latin(rest))
+        name = re.sub(r"[^\u0900-\u0963\u0970-\u097f\s]", " ", re.split(r"(?<!\S)[वघबड][डट]ा", rest)[0]).split()
+        return ["जिल्ला : " + value["district"]["ne"] if value else None,
+                "गा.वि.स./उ.म.न.पा. " + " ".join(name) if name else None,
+                "वडा " + to_devanagari(ward.group(1)) if ward else None]
+    return None
+
+
+def _family_name(raws):
+    """Where the readings of a surname differ, prefer the spelling that two relatives share.
+
+    The field is still flagged: this only makes the suggestion a better one.
+    """
+    last = {k: raws[k][0].text.split()[-1] for k in _NAME_KEYS if k in raws}
+    for key, word in last.items():
+        raw, side = raws[key]
+        others = [w for k, w in last.items() if k != key]
+        if (raw.agrees is False and len(others) == 2 and fold(others[0]) == fold(others[1]) != fold(word)
+                and fuzz.ratio(fold(word), fold(others[0])) >= 70):
+            raws[key] = replace(raw, text=raw.text[: -len(word)] + others[0]), side
+
+
+_NAME_KEYS = {"full_name", "father_name", "mother_name"}
 
 
 def _meaning(key, text):
@@ -156,7 +209,11 @@ def _meaning(key, text):
         value = parse_ad(text) if key != base else parse_bs(repair(text)[0])
     elif base == "sex":
         value = _sex(text)
-    return (complete, str(value)) if value else (0, fold(to_latin(text)))
+    # Latin letters in a Nepali detail come from reading marks as English.
+    junk = key == base and base != "certificate_number" and bool(re.search(r"[A-Za-z]", text))
+    if not value:
+        return -junk, fold(to_latin(re.sub(r"[,.!]", " ", text) if base in _NAME_KEYS else text)).strip()
+    return complete - junk, str(value)
 
 
 def _number(text):
@@ -212,6 +269,8 @@ def _find_district(text):
 _WARD_TAIL = re.compile(r"(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|नँ|न|No)?|(?<!\S)(?:नं|नँ)(?![\u0900-\u097f]))[\s.:,।\-]*(\S+)\s*$", re.I)
 _WARD = re.compile(r"(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|नँ|न|No)?|(?<!\S)(?:नं|नँ)(?![\u0900-\u097f]))[\s.:,।\-]*(\d{1,2})(?!\d)", re.I)
 _VDC = re.compile(r"गा\s*\.?\s*वि\s*\.?\s*स(?![\u0900-\u097f])\.?|गाउँ\s*विकास\s*समिति|(?<![A-Za-z])V\.?\s*D\.?\s*C(?![A-Za-z])\.?", re.I)
+# Forms from before 2073 BS print both choices: "गा.वि.स./उ.म.न.पा."
+_OLD_KINDS = re.compile(r"(?<!\S)\S{0,3}[\s.]*वि[सव\s./,;:?'\-]{0,9}उ[मनेि्\s.,:;?'\-]{0,10}[पम]ा[\s.:,'\"]*")
 _KIND_LINE = re.compile(r"(?<![\u0900-\u097f])(?:उ\s*\.?\s*)?(?:म\s*\.?\s*)?(?:न|गा)\s*\.?\s*पा(?![\u0900-\u097f])[\s.:]*")
 _FORM_KINDS = re.compile(r"(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:")
 
@@ -226,7 +285,7 @@ def _address(text, key, checks):
     head = latin[: ward.start()] if ward else latin
 
     district, rest = None, head
-    m = re.search(r"(?:जिल्ला|District)\s*:?\s*", head, re.I)
+    m = re.search(r"(?:जिल्ला|District)[\s:.,;'\"\-]*", head, re.I)
     tail = head[m.end():] if m else head
     tokens = [(t.group(), t.end()) for t in re.finditer(r"[^\s,:]+", tail)]
     # Prefer two words ("नवलपरासी पूर्व"); without a district label, only the first words may be one.
@@ -248,6 +307,9 @@ def _address(text, key, checks):
                key, bad="warn" if district else "fail")
 
     # Printed forms list the kinds before the name: "न.पा./गा.पा.: गोदावरी"
+    old_form = _OLD_KINDS.search(rest)
+    if old_form:
+        rest = rest[old_form.end():]
     local = re.sub(r"\s+", " ", _FORM_KINDS.sub(" ", rest)).strip(" ,.:-/।|'\"“”‘’")
     unit = None
     vdc = bool(_VDC.search(local))
@@ -261,8 +323,9 @@ def _address(text, key, checks):
             unit, n = max((h for h in hits if h[0]), key=lambda h: h[0].score, default=(None, 0))
             if unit:
                 local = " ".join(words[:n])
-    if vdc:
-        checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS",
+    if vdc or (old_form and local and not unit):
+        checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS" if vdc
+                   else "Older form, which may name a village development committee: not in the current list",
                    key, bad="info")
     else:
         checks.add(f"{key}_municipality", unit is not None, ("Municipality belongs to the district", "Municipality is not in the current list for this district"), key, bad="warn")

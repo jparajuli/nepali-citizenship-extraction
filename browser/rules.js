@@ -7,6 +7,7 @@
 const SAME = { "ी": "ि", "ू": "ु", "ँ": "ं", "ब": "व", "श": "स", "ष": "स", "ॉ": "ा", "़": "", "\u200c": "", "\u200d": "" };
 export const fold = s => s.normalize("NFC").replace(/[ीूँबशषॉ़\u200c\u200d]/g, c => SAME[c]).toLowerCase()
   .replace(/[^\p{L}\p{N}\u0900-\u0963]/gu, "");
+const toDevanagari = s => s.replace(/\d/g, c => String.fromCharCode(0x966 + +c));
 export const toLatin = s => s.replace(/[०-९]/g, c => c.charCodeAt(0) - 0x966);
 
 const LOOKALIKE = { "ट": "8", "र": "2", O: "0", o: "0", l: "1", I: "1", "|": "1" };
@@ -76,6 +77,7 @@ const RELATIVES = new Set(["father_name", "mother_name", "_spouse"]);
 const KEEPS_CONTEXT = new Set(["_relative_address", "_nationality", "_type", "_rank"]);
 const MULTILINE = new Set(["birth_place", "permanent_address", "date_of_birth", "issue_date"]);
 const MAX_LINES = 3;
+const NUMERIC = new Set(["certificate_number", "date_of_birth", "issue_date"]);
 const NAMES = new Set(["full_name", "father_name", "mother_name"]);
 const ONE_PHRASE = new Set(["certificate_number", "full_name", "sex", "father_name", "mother_name"]);
 
@@ -208,15 +210,29 @@ function extractOnce(page) {
     const digits = words.filter(w => w.conf != null && /\p{Nd}/u.test(w.text)).map(w => w.conf);
     out[a.key] = { text, conf: confOf(words), labelScore: a.score, box: boxOf(words), digitConf: digits.length ? Math.min(...digits) : null, cut, agrees: null };
   });
+  if (!out.certificate_number) {
+    const found = looseNumber(lines, anchors);
+    if (found) out.certificate_number = found;
+  }
   return out;
+}
+
+// Old forms print the number's label in red, away from the number, which stands alone above the name.
+function looseNumber(lines, anchors) {
+  const name = anchors.find(a => a.key === "full_name")?.line;
+  for (const line of lines.slice(0, name || 0)) for (const w of line)
+    if (/^\d{5,8}(?:\/\d{0,4})?$/.test(repair(w.text.replace(/^[।|.,:\-]+|[।|.,:\-]+$/g, ""))[0]))
+      return { text: clean([w]), conf: w.conf ?? null, labelScore: 0.75, box: w.box ?? null, digitConf: w.conf ?? null, cut: false, agrees: null }; // the low label score gets it reviewed
+  return null;
 }
 
 const sameText = (key, text) => [0, fold(toLatin(text))];
 
-/** meaning(key, text) gives how complete a reading is and what it amounts to. Readings that amount to the same agree. */
-export function extract(page, meaning = sameText) {
+/** meaning(key, text) gives how complete a reading is and what it amounts to. Readings that amount to the same agree.
+ *  parts(key, text) cuts a date or an address into parts that are then voted on one by one. */
+export function extract(page, meaning = sameText, parts = null) {
   let out = extractOnce(page);
-  if (page.others?.length) out = vote([out, ...page.others.map(extractOnce)], meaning);
+  if (page.others?.length) out = vote([out, ...page.others.map(extractOnce)], meaning, parts);
   if (page.heading && !out.issuing_office) {
     const found = extractOnce(page.heading);
     if (found.issuing_office) out.issuing_office = found.issuing_office;
@@ -224,7 +240,24 @@ export function extract(page, meaning = sameText) {
   return out;
 }
 
-function vote(readings, meaning) {
+// Joins the best reading of each part: the one most readings give, or the one most like the others.
+function byParts(best, raws, parts) {
+  const cut = raws.map(r => parts(r.text)).filter(Boolean), chosen = [];
+  if (cut.length < 2) return best;
+  for (let i = 0; i < cut[0].length; i++) {
+    const said = cut.map(c => c[i]).filter(Boolean);
+    if (!said.length) return best;
+    let top = null;
+    for (const s of said) {
+      const n = said.filter(t => t === s).length, near = sum(said.map(t => ratio(fold(s), fold(t))));
+      if (!top || n > top[1] || (n === top[1] && near > top[2])) top = [s, n, near];
+    }
+    chosen.push(top[0]);
+  }
+  return { ...best, text: chosen.join(" ") };
+}
+
+function vote(readings, meaning, parts) {
   const out = {}, weight = r => Number(((r.conf || 0) * r.labelScore).toFixed(6));
   const heaviest = list => list.reduce((a, b) => weight(b) > weight(a) ? b : a);
   for (const key of new Set(readings.flatMap(r => Object.keys(r)))) {
@@ -234,16 +267,22 @@ function vote(readings, meaning) {
       if (!said.has(id)) said.set(id, { complete, list: [] });
       said.get(id).list.push(r);
     }
-    // The most complete, then most votes, then the most certain; the first reading wins a tie.
+    const texts = all.map(r => fold(r.text));
+    // How close a reading is to all of them: a mistake made once is far from the rest.
+    const alike = list => Math.floor(Math.max(...list.map(r => sum(texts.map(t => ratio(fold(r.text), t))))) + 0.5);
+    // The most complete, then most votes, then the most like the others, then the most certain.
     const group = [...said.values()].reduce((a, b) => {
-      const d = b.complete - a.complete || b.list.length - a.list.length || weight(heaviest(b.list)) - weight(heaviest(a.list));
+      const d = b.complete - a.complete || b.list.length - a.list.length || alike(b.list) - alike(a.list) || weight(heaviest(b.list)) - weight(heaviest(a.list));
       return d > 0 ? b : a;
     }).list;
     let best = heaviest(group), agrees = group.length > 1;
+    // A wrong digit looks as good as a right one: two readings are too few if a careful one differs.
+    if (NUMERIC.has(base(key))) agrees &&= group.length > 2 || readings.slice(1).every(r => !r[key] || group.includes(r[key]));
     if (NAMES.has(base(key))) { // readings lose words far more often than they invent them
-      const longer = all.filter(r => (r.conf || 0) > 0.6 && r.text.startsWith(best.text + " "));
+      const longer = all.filter(r => (r.conf || 0) > 0.6 && r.text.startsWith(best.text + " ") && (key.endsWith("_en") || !/[A-Za-z]/.test(r.text)));
       if (longer.length) [best, agrees] = [longer.reduce((a, b) => [...b.text].length > [...a.text].length ? b : a), false];
     }
+    if (parts && !agrees) best = byParts(best, all, text => parts(key, text));
     out[key] = { ...best, agrees, cut: all.some(r => r.cut) };
   }
   return out;
@@ -306,7 +345,10 @@ const WARD_TAIL = /(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|
 const WARD = /(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|नँ|न|No)?|(?<!\S)(?:नं|नँ)(?![\u0900-\u097f]))[\s.:,।\-]*(\d{1,2})(?!\d)/i;
 const KIND_LINE = /(?<![\u0900-\u097f])(?:उ\s*\.?\s*)?(?:म\s*\.?\s*)?(?:न|गा)\s*\.?\s*पा(?![\u0900-\u097f])[\s.:]*/;
 const ENDS_NG = /(?:गुरु|तामा|खालि)ड(?![\u0900-\u097f])/;
+const STARTS_JNY = /(?<![\u0900-\u097f])जान(?:[ेुी]|(?![\u0900-\u097f]))/; // ज्ञानेन्द्र, ज्ञानु, ज्ञानी, ज्ञान
 const USUAL_NUMBER = /^\d{2}-\d{2}-\d{2,3}-\d{5}$/;
+const OLD_KINDS = /(?<!\S)\S{0,3}[\s.]*वि[सव\s.\/,;:?'\-]{0,9}उ[मनेि्\s.,:;?'\-]{0,10}[पम]ा[\s.:,'"]*/;
+const OLD_DATE = /^[^\u0900-\u097f\w]*(\S*?\d\S*?)\s*[सपञ]ा[लत][^\u0900-\u097f\w]*(.*?)[^\u0900-\u097f\w]*[मस][हि]ि?ह?[नच]ा[^\u0900-\u097f\w]*(.*?)$/;
 const VDC = /गा\s*\.?\s*वि\s*\.?\s*स(?![\u0900-\u097f])\.?|गाउँ\s*विकास\s*समिति|(?<![A-Za-z])V\.?\s*D\.?\s*C(?![A-Za-z])\.?/i;
 const FORM_KINDS = /(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*\/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:/g;
 
@@ -435,7 +477,38 @@ export function createRules(places, calendar) {
     } else if (kind === "date_of_birth" || kind === "issue_date") {
       value = (key !== kind ? parseAd(text) : parseBs(repair(text)[0]))?.join("-");
     } else if (kind === "sex") value = readSex(text);
-    return value ? [complete, value] : [0, fold(toLatin(text))];
+    // Latin letters in a Nepali detail come from reading marks as English.
+    const junk = key === kind && kind !== "certificate_number" && /[A-Za-z]/.test(text) ? 1 : 0;
+    return value ? [complete - junk, value] : [-junk, fold(toLatin(NAMES.has(kind) ? text.replace(/[,.!]/g, " ") : text)).trim()];
+  }
+
+  // The parts of a date written "२०३५ साल ०३ महिना ०७ गते", or of an address on an old form. See _parts() in pipeline.py.
+  function partsOf(key, text) {
+    if (key === "date_of_birth") {
+      const m = OLD_DATE.exec(toLatin(text));
+      if (!m) return null;
+      return [[4, 1970, 2100, " साल"], [2, 1, 12, " महिना"], [2, 1, 32, " गते"]].map(([size, low, high, word], i) => {
+        const n = new RegExp(`^\\d{${size}}(?!\\d)`).exec(repair(m[i + 1].split(/\s*ग?त/)[0])[0]);
+        return n && +n[0] >= low && +n[0] <= high ? toDevanagari(n[0]) + word : null;
+      });
+    }
+    if (key === "birth_place" || key === "permanent_address") {
+      const kinds = OLD_KINDS.exec(text), rest = kinds ? text.slice(kinds.index + kinds[0].length) : "";
+      const [value] = readAddress(text, key, newChecks()), ward = WARD.exec(toLatin(rest));
+      const name = rest.split(/(?<!\S)[वघबड][डट]ा/)[0].replace(/[^\u0900-\u0963\u0970-\u097f\s]/g, " ").split(/\s+/).filter(Boolean).join(" ");
+      return [value && "जिल्ला : " + value.district.ne, name ? "गा.वि.स./उ.म.न.पा. " + name : null, ward ? "वडा " + toDevanagari(ward[1]) : null];
+    }
+    return null;
+  }
+
+  // Where the readings of a surname differ, prefers the spelling that two relatives share. The field is still flagged.
+  function familyName(raws) {
+    const last = [...NAMES].filter(k => raws[k]).map(k => [k, raws[k].raw.text.split(/\s+/).pop()]);
+    for (const [key, word] of last) {
+      const { raw, side } = raws[key], others = last.filter(([k]) => k !== key).map(([, w]) => w);
+      if (raw.agrees === false && others.length === 2 && fold(others[0]) === fold(others[1]) && fold(others[0]) !== fold(word)
+        && ratio(fold(word), fold(others[0])) >= 70) raws[key] = { raw: { ...raw, text: raw.text.slice(0, -word.length) + others[0] }, side };
+    }
   }
 
   function readNumber(text) {
@@ -471,7 +544,7 @@ export function createRules(places, calendar) {
     if (tailWard) latin = latin.slice(0, tailWard.index + tailWard[0].trimEnd().length - tailWard[1].length) + repair(tailWard[1])[0];
     const ward = WARD.exec(latin), wardNo = ward ? +ward[1] : null;
     const head = ward ? latin.slice(0, ward.index) : latin;
-    const label = /(?:जिल्ला|District)\s*:?\s*/i.exec(head);
+    const label = /(?:जिल्ला|District)[\s:.,;'"\-]*/i.exec(head);
     const tail = label ? head.slice(label.index + label[0].length) : head;
     const tokens = [...tail.matchAll(/[^\s,:]+/g)].map(t => [t[0], t.index + t[0].length]);
     let district = null, rest = head, used = 0;
@@ -484,6 +557,8 @@ export function createRules(places, calendar) {
     else if (label && tokens.length) rest = tail.slice(tokens[0][1]);
     checks.add(`${key}_district`, !!district && !district.ambiguous, district?.ambiguous
       ? "District is ambiguous: it was split in 2074 BS" : ["District is one of the 77 official districts", "District is not one of the 77 official districts"], [key], district ? "warn" : "fail");
+    const oldForm = OLD_KINDS.exec(rest);
+    if (oldForm) rest = rest.slice(oldForm.index + oldForm[0].length);
     let local = rest.replace(FORM_KINDS, " ").replace(/\s+/g, " ").replace(/^[ ,.:\-/।|'"“”‘’]+|[ ,.:\-/।|'"“”‘’]+$/g, "");
     const vdc = VDC.test(local);
     let unit = null;
@@ -498,7 +573,8 @@ export function createRules(places, calendar) {
         }
       }
     }
-    if (vdc) checks.add(`${key}_municipality`, false, "Village development committee: replaced by a new local unit in 2073 BS", [key], "info");
+    if (vdc || (oldForm && local && !unit)) checks.add(`${key}_municipality`, false, vdc ? "Village development committee: replaced by a new local unit in 2073 BS"
+      : "Older form, which may name a village development committee: not in the current list", [key], "info");
     else checks.add(`${key}_municipality`, !!unit, ["Municipality belongs to the district", "Municipality is not in the current list for this district"], [key], "warn");
     checks.add(`${key}_ward`, wardNo !== null && wardNo >= 1 && wardNo <= 35, ["Ward number is between 1 and 35", "Ward number is missing or not between 1 and 35"], [key], "warn");
     if (!district) return [null, 0];
@@ -561,10 +637,11 @@ export function createRules(places, calendar) {
       if (m) [out.value, match] = [{ en: m.en, ne: m.ne }, m.score];
       checks.add("issuing_office_known", !!m, ["Issuing office names a known district", "Issuing office does not name a known district"], [key]);
     } else {
-      out.value = raw.text;
-      const letters = raw.text.replace(/[\s.\-]/g, "");
+      out.value = raw.text.replace(/[,!]/g, " ").split(/\s+/).filter(Boolean).join(" "); // these are specks
+      const letters = out.value.replace(/[\s.\-]/g, "");
       checks.add(`${key}_text`, (english ? /^[A-Za-z']+$/ : /^[\u0900-\u0963\u200c\u200d]+$/).test(letters) && letters.length > 1,
         ["Name contains only letters", "Name contains something other than letters"], [key], "warn");
+      if (!english && STARTS_JNY.test(raw.text)) checks.add(`${key}_first_letter`, false, "A name beginning with ज्ञ may have been read as ज", [key], "warn");
       if (ENDS_NG.test(raw.text)) checks.add(`${key}_spelling`, false, "A surname ending in ङ may have been read as ड", [key], "warn");
     }
     if (key === "full_name" && !english && raws.full_name_en) out.latin = raws.full_name_en.raw.text;
@@ -610,7 +687,8 @@ export function createRules(places, calendar) {
   function process(front, back, today = new Date(Date.now() + 345 * 60000).toISOString().slice(0, 10)) {
     const raws = {}, checks = newChecks(), fields = {};
     for (const [side, page] of [["front", front], ["back", back]])
-      if (page) for (const [key, raw] of Object.entries(extract(page, meaning))) raws[key] ??= { raw, side };
+      if (page) for (const [key, raw] of Object.entries(extract(page, meaning, partsOf))) raws[key] ??= { raw, side };
+    familyName(raws);
     for (const key of Object.keys(FIELDS)) fields[key] = readField(key, raws, checks, today);
     crossChecks(fields, raws, checks, today);
     for (const [key, f] of Object.entries(fields)) {

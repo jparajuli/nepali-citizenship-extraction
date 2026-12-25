@@ -14,3 +14,5 @@
   (see `vendor/LICENSE`).
 - `data/*.traineddata.gz`: [Tesseract](https://github.com/tesseract-ocr/tessdata_fast) Nepali and English models, as
   packaged by Ubuntu, Apache License 2.0.
+- `data/nep_std.traineddata.gz`, and `src/nagarikta/data/tessdata/nep_std.traineddata`: the Nepali model of
+  [tessdata](https://github.com/tesseract-ocr/tessdata), Apache License 2.0. It gives a second opinion.

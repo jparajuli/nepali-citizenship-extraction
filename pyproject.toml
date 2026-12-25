@@ -28,7 +28,7 @@ nagarikta = "nagarikta.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-nagarikta = ["data/*", "web/*"]
+nagarikta = ["data/*", "data/tessdata/*", "web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

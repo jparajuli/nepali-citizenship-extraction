@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 
 from rapidfuzz import fuzz
 
-from .digits import to_latin
+from .digits import repair, to_latin
 from .text import fold
 
 
@@ -88,6 +88,7 @@ _OFFICER = {"_officer", "_officer_en"}
 _KEEPS_CONTEXT = {"_relative_address", "_nationality", "_type", "_rank"}
 _MULTILINE = {"birth_place", "permanent_address", "date_of_birth", "issue_date"}
 _MAX_LINES = 3
+_NUMERIC = {"certificate_number", "date_of_birth", "issue_date"}
 _NAMES = {"full_name", "father_name", "mother_name"}
 _ONE_PHRASE = {"certificate_number", "full_name", "sex", "father_name", "mother_name"}
 
@@ -217,40 +218,69 @@ def _same_text(key, text):
     return 0, fold(to_latin(text))
 
 
-def extract(page: Page, meaning=_same_text) -> dict[str, Raw]:
+def extract(page: Page, meaning=_same_text, parts=None) -> dict[str, Raw]:
     """`meaning(key, text)` gives how complete a reading is and what it amounts to.
 
     Readings that amount to the same agree. A complete one is preferred, but not trusted, over others.
+    `parts(key, text)` cuts a date or an address into parts that are then voted on one by one.
     """
     out = _extract(page)
     if page.others:
-        out = _vote([out] + [_extract(p) for p in page.others], meaning)
+        out = _vote([out] + [_extract(p) for p in page.others], meaning, parts)
     if page.heading and "issuing_office" not in out:
         found = _extract(page.heading)
         out.update({k: found[k] for k in ("issuing_office",) if k in found})
     return out
 
 
-def _vote(readings, meaning):
+def _vote(readings, meaning, parts=None):
     out = {}
     for key in dict.fromkeys(k for r in readings for k in r):
         said = {}
         for r in readings:
             if key in r:
                 said.setdefault(meaning(key, r[key].text), []).append(r[key])
-        # The most complete, then most votes, then the most certain; the first reading wins a tie.
+        texts = [fold(r[key].text) for r in readings if key in r]
+
+        def alike(group):
+            """How close a reading is to all of them: a mistake made once is far from the rest."""
+            return int(max(sum(fuzz.ratio(fold(r.text), t) for t in texts) for r in group) + 0.5)
+        # The most complete, then most votes, then the most like the others, then the most certain.
         weight = lambda r: round((r.conf or 0) * r.label_score, 6)  # noqa: E731
-        _, group = max(said.items(), key=lambda s: (s[0][0], len(s[1]), max(map(weight, s[1]))))
+        _, group = max(said.items(), key=lambda s: (s[0][0], len(s[1]), alike(s[1]), max(map(weight, s[1]))))
         best, agrees = max(group, key=weight), len(group) > 1
+        if key.removesuffix("_en") in _NUMERIC:
+            # A wrong digit looks as good as a right one: two readings are too few if a careful one differs.
+            agrees = agrees and (len(group) > 2 or all(r[key] in group for r in readings[1:] if key in r))
         if key.removesuffix("_en") in _NAMES:
             # Readings lose words far more often than they invent them.
             longer = [r[key] for r in readings if key in r and (r[key].conf or 0) > 0.6
-                      and r[key].text.startswith(best.text + " ")]
+                      and r[key].text.startswith(best.text + " ")
+                      and (key.endswith("_en") or not re.search(r"[A-Za-z]", r[key].text))]
             if longer:
                 best, agrees = max(longer, key=lambda r: len(r.text)), False
+        if parts and not agrees:
+            best = _by_parts(best, [r[key] for r in readings if key in r], lambda text: parts(key, text))
         out[key] = replace(best, agrees=agrees,
                            cut=any(r[key].cut for r in readings if key in r))
     return out
+
+
+def _by_parts(best, raws, parts):
+    """Join the best reading of each part: the one most readings give, or the one most like the others.
+
+    The result is no reading that was made as a whole, so it still counts as one that others differ from.
+    """
+    cut = [p for p in (parts(r.text) for r in raws) if p]
+    if len(cut) < 2:
+        return best
+    chosen = []
+    for said in zip(*cut):
+        said = [s for s in said if s]
+        if not said:
+            return best
+        chosen.append(max(said, key=lambda s: (said.count(s), sum(fuzz.ratio(fold(s), fold(t)) for t in said))))
+    return replace(best, text=" ".join(chosen))
 
 
 def _extract(page: Page) -> dict[str, Raw]:
@@ -284,4 +314,20 @@ def _extract(page: Page) -> dict[str, Raw]:
         if text:
             out[a.key] = Raw(text, _conf(words), a.score, _box(words), min(
                 (w.conf for w in words if w.conf is not None and re.search(r"\d", w.text)), default=None), cut)
+    if "certificate_number" not in out:
+        found = _loose_number(lines, anchors)
+        if found:
+            out["certificate_number"] = found
     return out
+
+
+def _loose_number(lines, anchors):
+    """Old forms print the number's label in red, away from the number, which stands alone above the name."""
+    name = next((a.line for a in anchors if a.key == "full_name"), None)
+    if not name:
+        return None
+    for line in lines[:name]:
+        for w in line:
+            if re.fullmatch(r"\d{5,8}(?:/\d{0,4})?", repair(w.text.strip("।|.,:-"))[0]):
+                return Raw(_clean([w]), w.conf, 0.75, w.box, w.conf)  # the low label score gets it reviewed
+    return None

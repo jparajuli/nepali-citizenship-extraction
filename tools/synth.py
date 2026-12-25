@@ -64,7 +64,7 @@ def person(rng):
 
 
 def truth(p):
-    place = lambda v: {"district": v[0].en, "municipality": v[1].en, "ward": v[2]}
+    place = lambda v: {"district": v[0].en, "municipality": getattr(v[1], "en", v[1]), "ward": v[2]}
     return {**p, "full_name": p["full_name"][0], "father_name": p["father_name"][0], "mother_name": p["mother_name"][0],
             "birth_place": place(p["birth_place"]), "permanent_address": place(p["permanent_address"]),
             "issuing_office": p["issuing_office"].en,
@@ -207,6 +207,71 @@ def front_layered(p, font="sans", rng=None):
     scribble = Image.new("RGB", (W, H), "white")
     pts = [(290 + n * 13 + rng.randint(-14, 14), 730 - n * 12 + rng.randint(-45, 45)) for n in range(26)]
     ImageDraw.Draw(scribble).line(pts, fill=(222, 45, 60), width=4, joint="curve")
+    return ImageChops.multiply(img, scribble)
+
+
+VILLAGES = ["रामकोट", "बालम्बु", "दहचोक", "सतुंगल", "मातातीर्थ", "ठेचो", "लुभु", "थानकोट", "सीतापाइला", "इचंगु", "धापासी", "जोरपाटी"]
+
+
+def make_older(p, rng):
+    """Turn a person's details into those of an older certificate: villages, and a plain number."""
+    for key in ("birth_place", "permanent_address"):
+        p[key] = (p[key][0], rng.choice(VILLAGES), p[key][2] % 9 + 1)
+    p["certificate_number"] = str(rng.randint(10000, 999999))
+
+
+def front_typed(p, font="sans", rng=None):
+    """Modelled on an older, worn form: printed labels, answers typed higher up on dotted lines, faded ink."""
+    rng = rng or random.Random(0)
+    path, W, H = FONTS[font], 1500, 980
+    img = Image.new("RGB", (W, H), (226, 226, 222))
+    d, small = ImageDraw.Draw(img), ImageFont.truetype(FONTS["sans"], 17)
+    for n, y in enumerate(range(4, H, 24)):
+        d.text((-60 * (n % 5), y), "नेपाली नागरिकताको प्रमाण-पत्र " * 10, font=small, fill=(222, 218, 178))
+    big = FONTS["sans"].replace("Regular", "Bold")
+    for x, y, text in ((670, 20, "नेपाल  सरकार"), (690, 78, "गृह  मन्त्रालय"),
+                       (410, 138, f"जिल्ला  प्रशासन  कार्यालय,  {p['issuing_office'].ne}"), (12, 325, "ना.प्र.नं.")):
+        img = _ink(img, (x, y), text, big, 38, RED)
+    stamp = Image.new("RGB", (W, H), "white")
+    for n, text in enumerate(["जिल्ला प्रशासन", p["issuing_office"].ne]):
+        stamp = _ink(stamp, (400, 420 + 330 * n), text, big, 34, (196, 170, 206))
+    img = ImageChops.multiply(img, stamp.rotate(rng.uniform(-9, 9), center=(500, 600), fillcolor="white"))
+    d = ImageDraw.Draw(img)
+    d.rectangle([25, 490, 395, 910], fill=(150, 150, 156))
+    d.ellipse([130, 590, 290, 800], fill=(196, 196, 198))
+    label, typed, pen = (108, 104, 106), (88, 86, 88), 34
+    face = ImageFont.truetype(path, pen)
+
+    def row(y, *cells):
+        """Cells of (label's place, label, answer's place, answer, where the dots end)."""
+        nonlocal img
+        for x, name, ax, answer, end in cells:
+            img = _ink(img, (x, y), name, path, pen, label)
+            dots = ImageDraw.Draw(img)
+            for dx in range(int(x + face.getlength(name)) + 12, end, 9):
+                dots.ellipse([dx, y + 40, dx + 3, y + 43], fill=label)
+            if answer:
+                img = _ink(img, (ax + rng.randint(-8, 8), y - rng.randint(8, 18)), answer, path, pen + 1, typed)
+
+    img = _ink(img, (500, 212), "नेपाली  नागरिकताको  प्रमाणपत्र", path, 36, label)
+    img = _ink(img, (245, 250), dev(p["certificate_number"]), path, 36, typed)
+    row(296, (415, "नाम, थर :", 640, p["full_name"][0], 1160), (1170, "लिङ्ग", 1285, "महिला" if p["sex"] == "Female" else "पुरुष", 1390))
+    y = 356
+    for name, key in (("जन्मस्थान  जिल्ला :", "birth_place"), ("स्थायी  वासस्थान  :  जिल्ला  :", "permanent_address")):
+        v = p[key]
+        row(y, (415, name, 960 if key != "birth_place" else 780, v[0].ne, 1390))
+        row(y + 60, (415, "गा.वि.स./उ.म.न.पा.", 830, v[1], 1170), (1185, "वडा", 1310, dev(v[2]), 1390))
+        y += 120
+    b = p["date_of_birth"]
+    row(y, (415, "जन्ममिति  :", 720, dev(b.year), 830), (836, "साल", 985, dev(b.month, 2), 1110), (1120, "महिना", 1270, dev(b.day, 2), 1320), (1326, "गते", 0, "", 0))
+    home = p["permanent_address"]
+    for who, key in (("बाबुको", "father_name"), ("आमाको", "mother_name")):
+        row(y + 60, (415, f"{who}  नाम  थर  :", 780, p[key][0], 1390))
+        row(y + 120, (415, "ठेगाना  :", 580, f"{home[1]}-{dev(home[2])}, {home[0].ne}", 930), (950, "नागरिकता", 1165, "नेपाली", 1390))
+        y += 120
+    scribble = Image.new("RGB", (W, H), "white")
+    pts = [(330 + n * 11 + rng.randint(-14, 14), 830 - n * 9 + rng.randint(-40, 40)) for n in range(26)]
+    ImageDraw.Draw(scribble).line(pts, fill=(222, 70, 85), width=4, joint="curve")
     return ImageChops.multiply(img, scribble)
 
 

@@ -9,6 +9,10 @@ def to_latin(s: str) -> str:
     return s.translate(_TO_LATIN)
 
 
+def to_devanagari(s: str) -> str:
+    return s.translate({ord(a): b for a, b in zip("0123456789", "०१२३४५६७८९")})
+
+
 # Letters that OCR returns for Nepali and Latin digits.
 _LOOKALIKE = {"ट": "8", "र": "2", "O": "0", "o": "0", "l": "1", "I": "1", "|": "1"}
 _TOKEN = re.compile(r"[0-9" + "".join(map(re.escape, _LOOKALIKE)) + r"]+")

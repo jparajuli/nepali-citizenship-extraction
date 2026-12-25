@@ -17,7 +17,7 @@ never written to disk.
   753 local units.
 - **Validates**: real calendar dates, age 16 or over at issue, municipality within district, issuing
   office against permanent address, year inside the number against issue date, front against back.
-- **Flags** anything unclear. Each photo is read two or three times in different ways; if the readings differ, a
+- **Flags** anything unclear. Each photo is read two to four times in different ways; if the readings differ, a
   person is asked. It never silently rejects or corrects.
 - **Masks** identifiers on request: `ids` hides the number (except the last four digits) and date of
   birth; `full` also hides names and everything in an address below the district.
@@ -110,9 +110,20 @@ Reproduce with `python tools/evaluate.py --count 100 --seed 9000`
 
 Certificates of the 2060s BS are printed in layers: yellow security text, a red heading, black details,
 and a purple office stamp and red signature on top. The tool detects this, reads the black ink by itself, and
-re-reads line by line. On 100 synthetic certificates with that layout (`--layout layered --count 100 --seed 9000`)
-93.7% of fields were right and 0.6% wrong and not flagged; before this was added about half were right. These figures
-include the issue date, which that side does not carry and which is therefore always reported as not found.
+re-reads line by line.
+
+Older forms are filled in by typewriter on dotted lines, often worn, with the answers higher than the labels and
+the number away from its label. The tool adjusts to faded ink, removes the dotted lines, brings each row to one
+height, and reads it with two different models. Villages that no longer exist as units are given as read.
+
+| Synthetic certificates | Count, seed | Fields right | Wrong and not flagged |
+|---|---|---:|---:|
+| `--layout layered` | 28, 9000 | 95.0% | 0.7% |
+| `--layout typed` | 32, 7500 | 95.3% | 0.3% |
+
+Before each layout was added, about half the fields were right. These figures include the issue date, which that
+side does not carry and which is therefore always reported as not found. A number without the usual form
+is always flagged. Real certificates vary more than these: expect more fields to need a look.
 
 ## Browser demo
 
@@ -124,9 +135,8 @@ python3 -m http.server 8200 --directory browser
 ```
 
 Then open <http://localhost:8200>. It follows the same rules as the Python version, which a test
-checks on about 400 certificates, but uses its own photo clean-up and a WebAssembly build of Tesseract. On
-40 synthetic photos of each layout it got 99.0% (plain) and 96.2% (layered) of fields right,
-with none wrong and not flagged. To repeat that, see `tools/evaluate_browser.mjs`.
+checks on about 600 certificates, but uses its own photo clean-up and a WebAssembly build of Tesseract. On
+12 synthetic photos of each it got 96.7% (layered) and 95.0% (typed) of fields right. To repeat that, see `tools/evaluate_browser.mjs`.
 
 ## Limits
 

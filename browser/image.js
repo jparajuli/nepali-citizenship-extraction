@@ -240,18 +240,20 @@ export function overprinted({ planes: [r, g, b], w, h }) {
   return purple / (w * h) > 0.004 || red / (w * h) > 0.008;
 }
 
-// Connected areas, corners included: a number for every pixel, and [x, y, w, h, area] for every number.
+// Connected areas, corners included: a number for every pixel, and [x, y, w, h, area, middle x, middle y] for every number.
 function areas(mask, w, h) {
   const labels = new Int32Array(w * h), stack = new Int32Array(w * h), stats = [null];
   for (let s = 0; s < w * h; s++) {
     if (!mask[s] || labels[s]) continue;
     const id = stats.length;
-    let n = 1, area = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
+    let n = 1, area = 0, sx = 0, sy = 0, x0 = w, x1 = 0, y0 = h, y1 = 0;
     stack[0] = s;
     labels[s] = id;
     while (n) {
       const p = stack[--n], x = p % w, y = (p - x) / w;
       area++;
+      sx += x;
+      sy += y;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -261,7 +263,7 @@ function areas(mask, w, h) {
         if (mask[q] && !labels[q]) labels[stack[n++] = q] = id;
       }
     }
-    stats.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1, area]);
+    stats.push([x0, y0, x1 - x0 + 1, y1 - y0 + 1, area, sx / area, sy / area]);
   }
   return { labels, stats };
 }
@@ -282,8 +284,43 @@ function dropPictures(gray, w, h) {
   for (let i = 0; i < gray.length; i++) if (near[i]) gray[i] = 255;
 }
 
+// Blanks the rows of dots that a form is filled in on. A few dots, as in "न.पा.", are kept.
+function dropDottedLines(gray, w, h) {
+  const { labels, stats } = areas(Uint8Array.from(gray, v => v < 200 ? 1 : 0), w, h), runs = [];
+  const small = [];
+  stats.forEach((s, id) => { if (s && Math.max(s[2], s[3]) <= 0.009 * h) small.push(id); });
+  small.sort((a, b) => stats[a][5] - stats[b][5]);
+  for (const id of small) {
+    const [, , , , , x, y] = stats[id];
+    let best = null;
+    for (const run of runs) {
+      const [, , , , , px, py] = stats[run[run.length - 1]];
+      if (x > px && x - px < 0.025 * h && Math.abs(y - py) < 0.004 * h && (!best || px > stats[best[best.length - 1]][5])) best = run;
+    }
+    if (best) best.push(id);
+    else runs.push([id]);
+  }
+  const dots = new Uint8Array(stats.length);
+  for (const run of runs) if (run.length >= 5) for (const id of run) dots[id] = 1;
+  if (!dots.includes(1)) return;
+  const near = sweep(Uint8Array.from(labels, id => dots[id]), w, h, 2, "max");
+  for (let i = 0; i < gray.length; i++) if (near[i]) gray[i] = 255;
+}
+
+const INK = 190, FRESH = 85; // ink no lighter than FRESH is not worn
 const LEVELS = { black: [30, 190, 95], soft: [10, 215, 130] }; // full ink, no ink, darkest part of a real stroke
 const COLOUR = 2;
+
+// The value that a share of all values under a limit lie below. The values are whole numbers.
+function lowest(values, limit, share) {
+  const counts = new Uint32Array(Math.ceil(limit) + 1);
+  let n = 0;
+  for (const v of values) if (v < limit) { counts[v]++; n++; }
+  const at = (n - 1) * share, value = k => { let v = 0, seen = counts[0]; while (seen <= k) seen += counts[++v]; return v; };
+  if (!n) return 0;
+  const low = value(Math.floor(at)), high = value(Math.min(n - 1, Math.floor(at) + 1));
+  return low + (high - low) * (at - Math.floor(at));
+}
 
 /** One kind of ink as black on white: "black", "soft" (fainter strokes too), "red", or "all". See ink() in ocr.py. */
 export function ink({ planes: [r, g, b], w, h }, view) {
@@ -292,15 +329,21 @@ export function ink({ planes: [r, g, b], w, h }, view) {
   if (view === "all") out = Uint8ClampedArray.from(rgbToGray([Float32Array.from(r), g, b]));
   else if (view === "red") for (let i = 0; i < n; i++) out[i] = 255 - Math.min(255, Math.max(0, (r[i] - Math.max(g[i], b[i])) * 2.2));
   else {
-    const [lo, hi, core] = LEVELS[view], light = new Float32Array(n), ink = new Uint8Array(n), stamp = new Uint8Array(n);
+    let [lo, hi, core] = LEVELS[view];
+    const light = new Float32Array(n), ink = new Uint8Array(n), stamp = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       // Red and yellow are bright in one colour, so they are gone already. Purple is not: it has more
       // blue than green, and counts as lighter than it is.
       const top = Math.max(r[i], g[i], b[i]), colour = b[i] - g[i];
       light[i] = top + COLOUR * Math.max(0, colour - 15);
-      out[i] = (light[i] - lo) / (hi - lo) * 255;
-      ink[i] = light[i] < hi ? 1 : 0;
       stamp[i] = colour > 30 && top < 225 ? 1 : 0;
+    }
+    // On a worn certificate even the darkest ink is gray: measure it, and move the levels with it.
+    const worn = Math.min(Math.max(lowest(light, hi, 0.05) - FRESH, 0), 50);
+    [lo, hi, core] = [lo + worn, hi + 0.4 * worn, core + 1.3 * worn];
+    for (let i = 0; i < n; i++) {
+      out[i] = Math.floor(Math.min(1, Math.max(0, (light[i] - lo) / (hi - lo))) * 255);
+      ink[i] = light[i] < hi ? 1 : 0;
     }
     // Marks beside a stamp that have no dark core are what is left of it without its colour.
     const { labels, stats } = areas(ink, w, h), real = new Uint8Array(stats.length), near = new Uint8Array(stats.length);
@@ -311,6 +354,7 @@ export function ink({ planes: [r, g, b], w, h }, view) {
     }
     for (let i = 0; i < n; i++) if (labels[i] && near[labels[i]] && !real[labels[i]]) out[i] = 255;
     dropPictures(out, w, h);
+    dropDottedLines(out, w, h);
   }
   const W = w + 2 * BORDER, H = h + 2 * BORDER, framed = new Uint8ClampedArray(W * H).fill(255);
   for (let y = 0; y < h; y++) framed.set(out.subarray(y * w, (y + 1) * w), (y + BORDER) * W + BORDER);
@@ -322,88 +366,194 @@ const median = list => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-// The height of the middle of every line, near a given place across the page.
-const heights = (lines, x) => lines.map(boxes => {
-  let top = Infinity, at = null;
-  for (const b of boxes) {
-    const away = Math.max(b[0] - x, x - b[2], 0);
-    if (away < top) [top, at] = [away, b];
+// A function: place across the page -> the height of the middle of every line there.
+function lineHeights(lines, tall) {
+  const middle = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], slopes = [];
+  const usual = lines.filter(l => l.length).map(line => {
+    // Two lines in one box, or a stray dot, say nothing about where a line is.
+    const fit = line.filter(b => b[3] - b[1] > 0.6 * tall && b[3] - b[1] < 1.4 * tall);
+    return (fit.length ? fit : line).map(middle);
+  });
+  for (const line of usual) for (let i = 1; i < line.length; i++) if (line[i][0] - line[i - 1][0] > 2 * tall)
+    slopes.push((line[i][1] - line[i - 1][1]) / (line[i][0] - line[i - 1][0]));
+  const slope = slopes.length > 4 ? Math.min(0.03, Math.max(-0.03, median(slopes))) : 0;
+  const found = usual.map(line => [median(line.map(([x, y]) => y - slope * x)), line.length]).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const merged = [];
+  for (const [y, n] of found) { // typed answers and their labels may have been read as two lines
+    const last = merged[merged.length - 1];
+    if (last && y - last[0] < 0.8 * tall) merged[merged.length - 1] = [(last[0] * last[1] + y * n) / (last[1] + n), last[1] + n];
+    else merged.push([y, n]);
   }
-  return (at[1] + at[3]) / 2;
-});
+  return x => merged.map(([y]) => y + slope * x);
+}
+
+// Rows of a mark that hold the line Nepali letters hang from: long and unbroken. ink: dark pixels in each row.
+function bars(ink, width, tall) {
+  if (width < 0.5 * tall) return [];
+  const groups = [];
+  let last = -Infinity;
+  ink.forEach((n, row) => {
+    if (n <= 0.6 * width) return;
+    if (row - last > 0.6 * tall) groups.push([]);
+    groups[groups.length - 1].push(row);
+    last = row;
+  });
+  return groups.map(g => g[g.length >> 1]);
+}
+
+function rowsOf(labels, w, id, [x, y, bw, bh]) {
+  const ink = new Array(bh).fill(0);
+  for (let j = 0; j < bh; j++) for (let i = x; i < x + bw; i++) if (labels[(y + j) * w + i] === id) ink[j]++;
+  return ink;
+}
 
 // Cuts marks that join two lines, where they are thinnest between the two.
-function partLines(dark, w, h, lines, tall) {
+function partLines(dark, w, h, heights, tall) {
   const { labels, stats } = areas(dark, w, h);
   stats.forEach((s, id) => {
     if (!s) return;
     const [x, y, bw, bh] = s;
     if (bh <= 1.3 * tall || bh >= 4.5 * tall || bw < 0.3 * tall) return;
-    const inside = heights(lines, x + bw / 2).sort((a, b) => a - b).filter(m => m > y + 0.15 * tall && m < y + bh - 0.15 * tall);
-    for (let k = 1; k < inside.length; k++) {
-      const upper = inside[k - 1] - y, lower = inside[k] - y;
-      if (lower - upper < 0.8 * tall) continue;
-      const a = Math.round(upper + 0.35 * tall), b = Math.max(Math.round(lower - 0.35 * tall), a + 1);
-      let least = Infinity, row = a;
-      for (let j = a; j < Math.min(b, bh); j++) {
-        let n = 0;
-        for (let i = x; i < x + bw; i++) if (labels[(y + j) * w + i] === id) n++;
-        if (n < least) [least, row] = [n, j];
-      }
+    const ink = rowsOf(labels, w, id, s), tops = bars(ink, bw, tall), spans = [];
+    if (tops.length > 1) for (let k = 1; k < tops.length; k++) spans.push([tops[k - 1] + 0.5 * tall, tops[k] - 0.05 * tall]); // two words with a line above their letters
+    else {
+      const inside = heights(x + bw / 2).map(m => m - y).filter(m => m > 0.15 * tall && m < bh - 0.15 * tall);
+      for (let k = 1; k < inside.length; k++) spans.push([inside[k - 1] + 0.35 * tall, inside[k] - 0.35 * tall]);
+    }
+    for (const [from, to] of spans) {
+      const a = Math.round(from), b = Math.max(Math.round(to), a + 1);
+      if (a >= bh) continue;
+      let row = a;
+      for (let j = a; j < Math.min(b, bh); j++) if (ink[j] < ink[row]) row = j;
       for (let i = x; i < x + bw; i++) if (labels[(y + row) * w + i] === id) dark[(y + row) * w + i] = 0;
     }
   });
 }
 
+// Rows of four or more letters that belong to no line, such as a number typed between two of them.
+function strays(marks, tall) {
+  const runs = [];
+  for (const [x, y, w, h] of marks) {
+    if (h > 1.4 * tall) continue;
+    const box = [x, y, x + w, y + h];
+    const run = runs.find(r => { const a = r[r.length - 1]; return box[0] - a[2] < 0.6 * tall && Math.abs(box[1] + box[3] - a[1] - a[3]) < 0.5 * tall; });
+    if (run) run.push(box);
+    else runs.push([box]);
+  }
+  return runs.filter(r => r.length > 3);
+}
+
+// How far down to move each mark, so that the words of a row stand at one height. Typed answers often sit higher.
+function level(ids, stats, labels, w, tall) {
+  const words = [], down = new Map();
+  let right = -Infinity;
+  for (const id of ids) {
+    const [x, , bw] = stats[id];
+    if (x - right > 0.3 * tall) { words.push([]); right = 0; }
+    words[words.length - 1].push(id);
+    right = Math.max(right, x + bw);
+  }
+  const tops = words.map(word => {
+    // Digits have no line above them, but reach up to it.
+    const found = word.filter(id => stats[id][3] >= 0.5 * tall).map(id => stats[id][1] + (bars(rowsOf(labels, w, id, stats[id]), stats[id][2], tall)[0] ?? 0));
+    return found.length ? median(found) : null;
+  });
+  const known = tops.filter(t => t !== null), low = known.length ? Math.max(...known) : 0;
+  let last = known[0] ?? 0;
+  words.forEach((word, k) => {
+    last = tops[k] ?? last;
+    for (const id of word) down.set(id, low - last > 0.2 * tall ? Math.trunc(low - last) : 0);
+  });
+  return down;
+}
+
 /** Cuts each line at its wide gaps and gives every piece a row of its own. See lay_out() in ocr.py.
  *  lines: boxes of the words already found, line by line. Returns {data, w, h, places} or null. */
 export function layOut({ data, w, h }, lines) {
-  lines = lines.filter(l => l.length);
-  if (!lines.length) return null;
-  const tall = median(lines.flat().map(b => b[3] - b[1]));
-  lines = lines.map(boxes => {
-    const usual = boxes.filter(b => b[3] - b[1] > 0.6 * tall && b[3] - b[1] < 1.4 * tall);
-    return usual.length ? usual : boxes; // two lines in one box, or a stray dot, say nothing about where a line is
-  });
-  const dark = Uint8Array.from(data, v => v < 170 ? 1 : 0);
-  partLines(dark, w, h, lines, tall);
-  const { labels, stats } = areas(dark, w, h), parts = lines.map(() => []);
+  if (!lines.some(l => l.length)) return null;
+  const tall = median(lines.flat().map(b => b[3] - b[1])), dark = Uint8Array.from(data, v => v < INK ? 1 : 0);
+  let heights = lineHeights(lines, tall);
+  partLines(dark, w, h, heights, tall);
+  const { labels, stats } = areas(dark, w, h), usable = [];
+  // Not frames, underlines, pictures or specks.
   stats.forEach((s, id) => {
-    if (!s || s[4] < 6 || s[3] > 2.2 * tall) return;
-    const cy = s[1] + s[3] / 2;
-    let near = 0.75 * tall, line = -1;
-    heights(lines, s[0] + s[2] / 2).forEach((m, li) => { if (Math.abs(m - cy) < near) [near, line] = [Math.abs(m - cy), li]; });
-    if (line >= 0) parts[line].push(id);
+    if (s && s[4] >= 6 && s[3] <= 2.2 * tall && !(s[3] > 1.2 * tall && s[2] < 0.25 * tall) && !(s[2] > 2.5 * tall && s[3] < 0.4 * tall)) usable.push(id);
   });
-  const cuts = [];
+  const nearest = id => {
+    const [x, y, bw, bh] = stats[id], away = heights(x + bw / 2).map(m => Math.abs(m - y - bh / 2)), least = Math.min(...away);
+    return least < 0.9 * tall ? away.indexOf(least) : -1;
+  };
+  let letters = usable.filter(id => stats[id][3] >= 0.5 * tall);
+  const loose = strays(letters.filter(id => nearest(id) < 0).sort((a, b) => stats[a][0] - stats[b][0]).map(id => stats[id]), tall);
+  if (loose.length) heights = lineHeights([...lines, ...loose], tall);
+  const lineOf = new Map(letters.map(id => [id, nearest(id)]));
+  letters = letters.filter(id => lineOf.get(id) >= 0);
+  if (!letters.length) return null;
+  for (const id of usable) if (stats[id][3] < 0.5 * tall) {
+    // A vowel sign or dot belongs to the letters it stands by. Between two lines, it more often hangs from the upper one.
+    const [x, y, bw, bh] = stats[id];
+    let least = 0.9 * tall, line = -1;
+    for (const l of letters) {
+      const [lx, ly, lw, lh] = stats[l], dx = Math.max(lx - x - bw, x - lx - lw, 0), dy = Math.max(ly - y - bh, y - ly - lh, 0);
+      const away = Math.hypot(dx, 1.5 * dy) + (ly + lh / 2 > y + bh / 2 ? 0.12 * tall : 0);
+      if (away < least) [least, line] = [away, lineOf.get(l)];
+    }
+    lineOf.set(id, line);
+  }
+  const parts = heights(0).map(() => []), cuts = [];
+  for (const id of usable) if (lineOf.get(id) >= 0) parts[lineOf.get(id)].push(id);
   parts.forEach((ids, li) => {
     ids.sort((a, b) => stats[a][0] - stats[b][0]);
     const pieces = [];
     let right = -Infinity;
     for (const id of ids) {
-      if (stats[id][0] - right > 1.6 * tall) pieces.push([]);
+      if (stats[id][0] - right > 1.6 * tall) { pieces.push([]); right = 0; }
       pieces[pieces.length - 1].push(id);
       right = Math.max(right, stats[id][0] + stats[id][2]);
     }
-    for (const piece of pieces) {
+    for (const piece of pieces) if (piece.some(id => stats[id][3] >= 0.5 * tall)) {
       const s = piece.map(id => stats[id]), x0 = Math.min(...s.map(a => a[0])), y0 = Math.min(...s.map(a => a[1]));
       const cw = Math.max(...s.map(a => a[0] + a[2])) - x0, ch = Math.max(...s.map(a => a[1] + a[3])) - y0;
-      if (ch >= 0.4 * tall) cuts.push({ li, x0, y0, cw, ch, ids: new Set(piece) });
+      const down = level(piece, stats, labels, w, tall);
+      cuts.push({ li, x0, y0, cw, ch, down, tall: ch + Math.max(...down.values()) });
     }
   });
   if (!cuts.length) return null;
-  const gap = Math.round(0.7 * tall), W = Math.max(...cuts.map(c => c.cw)) + 2 * gap, H = cuts.reduce((n, c) => n + c.ch + gap, gap);
+  const gap = Math.round(0.7 * tall), W = Math.max(...cuts.map(c => c.cw)) + 2 * gap, H = cuts.reduce((n, c) => n + c.tall + gap, gap);
   const out = new Uint8ClampedArray(W * H).fill(255), places = [];
   let y = gap;
-  for (const { li, x0, y0, cw, ch, ids } of cuts) {
-    const own = new Uint8Array(cw * ch);
-    for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) own[j * cw + i] = ids.has(labels[(y0 + j) * w + x0 + i]) ? 1 : 0;
-    const keep = sweep(own, cw, ch, 2, "max");
-    for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) if (keep[j * cw + i]) out[(y + j) * W + gap + i] = data[(y0 + j) * w + x0 + i];
-    places.push([y - gap / 2, y + ch + gap / 2, li, x0 - gap, y0 - y]);
-    y += ch + gap;
+  for (const { li, x0, y0, cw, ch, down, tall: room } of cuts) {
+    for (const d of new Set(down.values())) {
+      const own = new Uint8Array(cw * ch);
+      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) own[j * cw + i] = down.get(labels[(y0 + j) * w + x0 + i]) === d ? 1 : 0;
+      const keep = sweep(own, cw, ch, 2, "max");
+      for (let j = 0; j < ch; j++) for (let i = 0; i < cw; i++) if (keep[j * cw + i]) {
+        const at = (y + d + j) * W + gap + i;
+        out[at] = Math.min(out[at], data[(y0 + j) * w + x0 + i]);
+      }
+    }
+    places.push([y - gap / 2, y + room + gap / 2, li, x0 - gap, y0 - y]);
+    y += room + gap;
   }
   return { data: out, w: W, h: H, places };
+}
+
+/** Rounds off the ragged edges of worn letters. */
+export function soften({ data, w, h, ...rest }) {
+  const k = Array.from({ length: 9 }, (_, i) => Math.exp(-((i - 4) ** 2) / (2 * 1.2 ** 2))), all = k.reduce((a, b) => a + b);
+  const mirror = (i, n) => i < 0 ? -i : i >= n ? 2 * n - 2 - i : i;
+  const across = new Float32Array(w * h), out = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let i = 0; i < 9; i++) s += k[i] * data[y * w + mirror(x + i - 4, w)];
+    across[y * w + x] = s / all;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let i = 0; i < 9; i++) s += k[i] * across[mirror(y + i - 4, h) * w + x];
+    out[y * w + x] = s / all;
+  }
+  return { ...rest, data: out, w, h };
 }
 
 if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
@@ -425,6 +575,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         const key = `${m.turns}/${m.longSide}/${m.view}`;
         if (last?.key !== key) last = { key, ...ink(card(m.turns, m.longSide), m.view) };
         out = m.lines ? layOut(last, m.lines) : { data: last.data.slice(), w: last.w, h: last.h };
+        if (out && m.soften) out = soften(out);
       }
       self.postMessage({ id: m.id, out }, out?.data ? [out.data.buffer] : []);
     } catch (e) {

@@ -54,6 +54,20 @@ def certificate(p, rng):
     return front, back
 
 
+def older(p, rng):
+    """An old form: a plain number without its label, villages, and the date's words after its numbers."""
+    synth.make_older(p, rng)
+    d = synth.dev
+    place = lambda v: f"जिल्ला : {v[0].ne}\nगा.वि.स./उ.म.न.पा. {v[1]} वडा {d(v[2])}"  # noqa: E731
+    b = p["date_of_birth"]
+    return "\n".join([
+        f"{d(p['certificate_number'])}{rng.choice(['', '/३', ' ।'])} नेपाली नागरिकताको प्रमाणपत्र",
+        f"नाम, थर : {p['full_name'][0]} लिङ्ग {'महिला' if p['sex'] == 'Female' else 'पुरुष'}",
+        f"जन्मस्थान {place(p['birth_place'])}", f"स्थायी वासस्थान : {place(p['permanent_address'])}",
+        f"जन्ममिति : {d(b.year)} साल {d(b.month, 2)} महिना {d(b.day, 2)} गते",
+        f"बाबुको नाम थर : {p['father_name'][0]}", f"आमाको नाम थर : {p['mother_name'][0]}"])
+
+
 def damage(text, rng, rate):
     out = []
     for c in text:
@@ -76,6 +90,10 @@ def cases():
                     "others": [damage(front, rng, 0.01) for _ in range(n % 4 % 3)],
                     "conf": [round(rng.uniform(.6, 1), 2) for _ in range(7)] if n % 5 else None,
                     "mask": [None, None, None, "ids", "full"][n % 5]})
+    for n in range(200):
+        front, rate = older(synth.person(rng), rng), [0.01, 0.03, 0.08][n % 3]
+        out.append({"front": damage(front, rng, rate), "back": "", "others": [damage(front, rng, rate) for _ in range(n % 4)],
+                    "conf": [round(rng.uniform(.6, 1), 2) for _ in range(7)], "mask": None})
     for s in ("", "hello", "नाम थर:", "::::", "०" * 5000, "जन्म मिति: साल", "नाम थर:\nसीता श्रेष्ठ\nलिङ्ग:\nमहिला",
               "स्थायी बासस्थान: जिल्ला: ललितपुर\nन.पा./गा.पा.: गोदावरी वडा नं.: ३", "जन्म मिति: २०५५ साल साउन १२ गते"):
         out.append({"front": s, "back": "", "others": [], "conf": None, "mask": None})

@@ -156,17 +156,19 @@ async function readPhoto(blob, onStep) {
   onStep("Reading it again to double-check", canvas);
   const lang = best.found.filter(k => k.endsWith("_en")).length * 2 > best.found.length ? "eng" : "nep";
   const words = p => p.lines.map(l => l.filter(w => [...w.text].length > 1 && w.conf > 0.3).map(w => w.box));
-  const lineByLine = async (how, lines) => {
-    const laid = await clean({ turns, ...how, lines: words(lines) });
-    return laid ? putBack(await ocr(toCanvas(laid), lang), laid.places) : ocr(toCanvas(await clean({ turns, ...how })), lang);
+  // other: with another model, whose mistakes are not the same ones, and softer edges, as worn letters are ragged.
+  const lineByLine = async (how, lines, other) => {
+    const model = other && lang === "nep" ? "nep_std" : lang;
+    const laid = await clean({ turns, ...how, lines: words(lines), soften: other });
+    return laid ? putBack(await ocr(toCanvas(laid), model), laid.places) : ocr(toCanvas(await clean({ turns, ...how })), model);
   };
   // Both sizes of picture have the same border, which does not grow with them.
   const ratio = LONG / SECOND;
   if (view === "all") page.others = [resize(await ocr(toCanvas(await clean({ turns, longSide: SECOND, view })), lang), ratio)];
   else {
-    page.others = [await lineByLine({ longSide: LONG, view }, page)];
-    // A third reading, of a softer and smaller picture, decides between two that differ.
-    if (Object.values(extract(page)).some(r => !r.agrees)) page.others.push(resize(await lineByLine({ longSide: SECOND, view: "soft" }, resize(page, 1 / ratio)), ratio));
+    page.others = await Promise.all([true, false].map(other => lineByLine({ longSide: LONG, view }, page, other))); // each model has its own worker
+    // One more reading, of a softer and smaller picture, helps to decide between two that differ.
+    if (Object.values(extract(page)).some(r => !r.agrees)) page.others.push(resize(await lineByLine({ longSide: SECOND, view: "soft" }, resize(page, 1 / ratio), true), ratio));
   }
   if (best.score[0] && !extract(page).issuing_office) page.heading = await ocr(toCanvas(await clean({ turns, longSide: LONG, view: "red" })), lang);
   return best;
