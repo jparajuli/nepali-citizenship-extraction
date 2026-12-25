@@ -127,3 +127,9 @@ def test_two_readings_must_agree(front):
     r = process_pages(page, today=TODAY)
     assert r["fields"]["permanent_address"]["review"]
     assert not r["fields"]["birth_place"]["review"]
+
+
+def test_a_failed_check_says_what_is_wrong(front):
+    r = run(front.replace("कार्यालय, ललितपुर", "कार्यालय, कास्की").replace("साल २०५५", "साल २०६५"))
+    assert any("different districts" in m for m in r["fields"]["issuing_office"]["reasons"])
+    assert any("under 16" in m for m in r["fields"]["date_of_birth"]["reasons"])

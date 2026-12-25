@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Accuracy run</title>
+<!-- Used by tools/evaluate_browser.mjs -->
+<script type="module">
+import { load, read } from "./reader.js";
+await load();
+window.readBase64 = async b64 => {
+  const t = performance.now();
+  const { result } = await read({ front: await (await fetch("data:image/jpeg;base64," + b64)).blob() });
+  return { result, ms: performance.now() - t };
+};
+window.ready = true;
+</script>

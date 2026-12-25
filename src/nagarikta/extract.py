@@ -190,7 +190,7 @@ def extract(page: Page) -> dict[str, Raw]:
     out = {}
     for key in {**first, **second}:
         a, b = first.get(key), second.get(key)
-        best = max((r for r in (a, b) if r), key=lambda r: (r.conf or 0) * r.label_score)
+        best = max((r for r in (a, b) if r), key=lambda r: round((r.conf or 0) * r.label_score, 6))
         same = bool(a and b) and fold(to_latin(a.text)) == fold(to_latin(b.text))
         out[key] = replace(best, agrees=same)
     return out

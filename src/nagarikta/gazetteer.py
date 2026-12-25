@@ -93,10 +93,10 @@ def match_district(text: str) -> Match | None:
 
 _KINDS = [
     # abbreviation, longest first so that म.न.पा. is not read as न.पा.
-    (r"उ\s*\.?\s*म\s*\.?\s*न\s*\.?\s*पा\b\.?", "उपमहानगरपालिका"),
-    (r"म\s*\.?\s*न\s*\.?\s*पा\b\.?", "महानगरपालिका"),
-    (r"न\s*\.\s*पा\b\.?", "नगरपालिका"),
-    (r"गा\s*\.\s*पा\b\.?", "गाउँपालिका"),
+    (r"उ\s*\.?\s*म\s*\.?\s*न\s*\.?\s*पा(?![\u0900-\u097f])\.?", "उपमहानगरपालिका"),
+    (r"म\s*\.?\s*न\s*\.?\s*पा(?![\u0900-\u097f])\.?", "महानगरपालिका"),
+    (r"न\s*\.\s*पा(?![\u0900-\u097f])\.?", "नगरपालिका"),
+    (r"गा\s*\.\s*पा(?![\u0900-\u097f])\.?", "गाउँपालिका"),
 ]
 _SUFFIX_NE = re.compile(r"\s*(उपमहानगरपालिका|महानगरपालिका|नगरपालिका|गाउँपालिका)\s*$")
 _SUFFIX_EN = re.compile(r"\s*(Sub-Metropolitan City|Metropolitan City|Rural Municipality|Municipality)\s*$", re.I)

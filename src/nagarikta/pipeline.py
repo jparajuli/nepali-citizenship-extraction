@@ -69,13 +69,18 @@ def process_pages(front: Page | None, back: Page | None = None, today: date | No
 
 
 class _Checks:
-    """Messages never repeat a value, so a masked result can keep them."""
+    """Messages never repeat a value, so a masked result can keep them.
+
+    A message is one text, or a pair: what it says when the check passes, and when it does not.
+    """
 
     def __init__(self):
         self.items = []
 
     def add(self, id, ok, message, *fields, bad="fail"):
         status = "ok" if ok else bad
+        if isinstance(message, tuple):
+            message = message[0 if ok else 1]
         self.items.append({"id": id, "status": status, "message": message, "fields": list(fields)})
 
 
@@ -103,7 +108,7 @@ def _field(key, raws, checks, today):
             checks.add("certificate_number_format", False, "No number could be read", key)
     elif key == "sex":
         out["value"] = _sex(raw.text)
-        checks.add("sex_known", out["value"] is not None, "Sex is Female, Male or Other", key)
+        checks.add("sex_known", out["value"] is not None, ("Sex is Female, Male or Other", "Sex could not be recognised"), key)
     elif key in ("birth_place", "permanent_address"):
         out["value"], match = _address(raw.text, key, checks)
     elif key in ("date_of_birth", "issue_date"):
@@ -111,12 +116,12 @@ def _field(key, raws, checks, today):
     elif key == "issuing_office":
         m = _find_district(raw.text)
         out["value"], match = ({"en": m.en, "ne": m.ne}, m.score) if m else (None, 0.0)
-        checks.add("issuing_office_known", m is not None, "Issuing office names a known district", key)
+        checks.add("issuing_office_known", m is not None, ("Issuing office names a known district", "Issuing office does not name a known district"), key)
     else:
         out["value"] = raw.text
         letters = re.sub(r"[\s.\-]", "", raw.text)
         ok = bool(re.fullmatch(r"[A-Za-z']+" if english else r"[\u0900-\u0963\u200c\u200d]+", letters)) and len(letters) > 1
-        checks.add(f"{key}_text", ok, "Name contains only letters", key, bad="warn")
+        checks.add(f"{key}_text", ok, ("Name contains only letters", "Name contains something other than letters"), key, bad="warn")
     if key == "full_name" and not english and "full_name_en" in raws:
         out["latin"] = raws["full_name_en"][0].text
     if out["value"] is None:
@@ -136,7 +141,7 @@ def _number(text):
 
 def _number_format(n, checks):
     checks.add("certificate_number_format", bool(re.fullmatch(r"\d{2}-\d{2}-\d{2}-\d{5}", n)),
-               "Number has the DD-DD-YY-NNNNN form (older certificates may differ)", "certificate_number", bad="warn")
+               ("Number has the DD-DD-YY-NNNNN form (older certificates may differ)", "Number does not have the DD-DD-YY-NNNNN form (older certificates may differ)"), "certificate_number", bad="warn")
 
 
 def _sex(text):
@@ -162,7 +167,7 @@ def _find_district(text):
 
 _WARD_TAIL = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?[\s.:\-]*(\S+)\s*$", re.I)
 _WARD = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?\s*[.:]*\s*[:\-]?\s*(\d{1,2})(?!\d)", re.I)
-_VDC = re.compile(r"गा\s*\.?\s*वि\s*\.?\s*स\b\.?|गाउँ\s*विकास\s*समिति|\bV\.?\s*D\.?\s*C\b\.?", re.I)
+_VDC = re.compile(r"गा\s*\.?\s*वि\s*\.?\s*स(?![\u0900-\u097f])\.?|गाउँ\s*विकास\s*समिति|(?<![A-Za-z])V\.?\s*D\.?\s*C(?![A-Za-z])\.?", re.I)
 _FORM_KINDS = re.compile(r"(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:")
 
 
@@ -193,7 +198,7 @@ def _address(text, key, checks):
         rest = tail[tokens[0][1]:]
     checks.add(f"{key}_district", district is not None and not district.ambiguous,
                "District is ambiguous: it was split in 2074 BS" if district and district.ambiguous
-               else "District is one of the 77 official districts",
+               else ("District is one of the 77 official districts", "District is not one of the 77 official districts"),
                key, bad="warn" if district else "fail")
 
     # Printed forms list the kinds before the name: "न.पा./गा.पा.: गोदावरी"
@@ -207,8 +212,8 @@ def _address(text, key, checks):
         checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS",
                    key, bad="info")
     else:
-        checks.add(f"{key}_municipality", unit is not None, "Municipality belongs to the district", key, bad="warn")
-    checks.add(f"{key}_ward", ward_no is not None and 1 <= ward_no <= 35, "Ward number is between 1 and 35", key, bad="warn")
+        checks.add(f"{key}_municipality", unit is not None, ("Municipality belongs to the district", "Municipality is not in the current list for this district"), key, bad="warn")
+    checks.add(f"{key}_ward", ward_no is not None and 1 <= ward_no <= 35, ("Ward number is between 1 and 35", "Ward number is missing or not between 1 and 35"), key, bad="warn")
 
     value = None
     if district:
@@ -235,7 +240,7 @@ def _date(text, key, english, checks, today):
     except ValueError:
         checks.add(f"{key}_valid", False, f"{name} does not exist in the calendar", key)
         return None
-    checks.add(f"{key}_valid", ad <= today, f"{name} is a real date and not in the future", key)
+    checks.add(f"{key}_valid", ad <= today, (f"{name} is a real date and not in the future", f"{name} is in the future"), key)
     return {"bs": str(bs), "ad": ad.isoformat()}
 
 
@@ -247,28 +252,28 @@ def _cross_checks(fields, raws, checks, today):
     dob, issued = _bs(fields["date_of_birth"]), _bs(fields["issue_date"])
     if dob and issued:
         age = issued.year - dob.year - ((issued.month, issued.day) < (dob.month, dob.day))
-        checks.add("age_at_issue", MIN_AGE <= age <= MAX_AGE, f"Holder was at least {MIN_AGE} when it was issued",
+        checks.add("age_at_issue", MIN_AGE <= age <= MAX_AGE, (f"Holder was at least {MIN_AGE} when it was issued", f"Holder would have been under {MIN_AGE} or over {MAX_AGE} when it was issued"),
                    "date_of_birth", "issue_date")
 
     number = fields["certificate_number"]["value"]
     m = re.fullmatch(r"\d{2}-\d{2}-(\d{2})-\d{5}", number or "")
     if m and issued:
         checks.add("certificate_number_year", int(m.group(1)) == issued.year % 100,
-                   "Year inside the number matches the issue date (copies may differ)",
+                   ("Year inside the number matches the issue date (copies may differ)", "Year inside the number differs from the issue date (copies may differ)"),
                    "certificate_number", "issue_date", bad="warn")
 
     office, home = fields["issuing_office"]["value"], fields["permanent_address"]["value"]
     if office and home:
         a, b = office["en"], home["district"]["en"]
         checks.add("office_district", a.startswith(b) or b.startswith(a),
-                   "Issuing office is in the permanent-address district (people move, and copies can be issued elsewhere)",
+                   ("Issuing office is in the permanent-address district (people move, and copies can be issued elsewhere)", "Issuing office and permanent address are in different districts (people move, and copies can be issued elsewhere)"),
                    "issuing_office", "permanent_address", bad="warn")
 
     # Two printed sides of the same certificate must say the same thing.
     def both(key, read_en):
         if key in raws and key + "_en" in raws and fields[key]["value"] is not None:
             other = read_en(raws[key + "_en"][0].text)
-            checks.add(f"sides_{key}", other == fields[key]["value"], f"{FIELDS[key]} is the same on both sides", key)
+            checks.add(f"sides_{key}", other == fields[key]["value"], (f"{FIELDS[key]} is the same on both sides", f"{FIELDS[key]} differs between the two sides"), key)
 
     def ad_value(text):
         return _date(text, "date_of_birth", True, _Checks(), today)

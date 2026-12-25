@@ -106,6 +106,20 @@ accuracy until it has been measured on your own documents.
 Reproduce with `python tools/evaluate.py --count 100 --seed 1000`
 (needs the fonts listed in `.github/workflows/ci.yml`).
 
+## Browser demo
+
+`browser/` is a version that runs entirely inside a web page, used on the MounTech Solution site. The
+photo is read on the visitor's device and is not uploaded. Try it locally:
+
+```bash
+python3 -m http.server 8200 --directory browser
+```
+
+Then open <http://localhost:8200>. It follows the same rules as the Python version, which a test
+checks on about 400 certificates, but uses its own photo clean-up and a WebAssembly build of Tesseract. On the
+same 100 synthetic photos as above it got 99.1% of fields right, with none wrong and not flagged. To
+repeat that, see `tools/evaluate_browser.mjs`.
+
 ## Limits
 
 - **Handwriting is not reliable.** The OCR engine is made for print. Handwritten fields should be

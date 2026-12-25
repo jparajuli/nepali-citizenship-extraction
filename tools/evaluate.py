@@ -7,12 +7,14 @@ number that matters most for KYC: wrong, and not flagged for review.
 """
 
 import argparse
+import json
 import os
 import random
 import re
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import synth
 from nagarikta.pipeline import FIELDS, process_images
@@ -31,16 +33,23 @@ def value_of(key, f):
     return re.sub(r"[\u200c\u200d]", "", v)
 
 
-def one(job):
+def make(job):
     seed, sides, turn = job
     rng = random.Random(seed)
     p = synth.person(rng)
     font = rng.choice(list(synth.FONTS))
     front = synth.photograph(synth.front(p, font), rng, turn)
     back = synth.photograph(synth.back(p), rng, turn) if sides == 2 else None
-    result, _ = process_images(front, back)
-    t = synth.truth(p)
-    return font, [(k, value_of(k, result["fields"][k]), t[k], result["fields"][k]) for k in FIELDS]
+    return font, front, back, synth.truth(p)
+
+
+def compare(result, t):
+    return [(k, value_of(k, result["fields"][k]), t[k], result["fields"][k]) for k in FIELDS]
+
+
+def one(job):
+    font, front, back, t = make(job)
+    return font, compare(process_images(front, back)[0], t)
 
 
 def main():
@@ -50,10 +59,23 @@ def main():
     a.add_argument("--sides", type=int, default=1, choices=(1, 2))
     a.add_argument("--turn", type=int, default=0, choices=range(4), help="quarter turns")
     a.add_argument("--errors", action="store_true")
+    a.add_argument("--export", type=Path, metavar="FOLDER", help="only write the fronts, for evaluate_browser.mjs")
+    a.add_argument("--browser", type=Path, metavar="FOLDER", help="score the results evaluate_browser.mjs left there")
     o = a.parse_args()
+    if o.export:
+        o.export.mkdir(parents=True, exist_ok=True)
+        for i in range(o.count):
+            (o.export / f"{o.seed + i}.jpg").write_bytes(make((o.seed + i, 1, o.turn))[1])
+        return
     right, slipped, flagged_ok, fonts, font_n = Counter(), Counter(), Counter(), Counter(), Counter()
     with ThreadPoolExecutor(os.cpu_count()) as pool:
-        for font, rows in pool.map(one, [(o.seed + i, o.sides, o.turn) for i in range(o.count)]):
+        def scored(job):
+            if not o.browser:
+                return one(job)
+            font, _, _, t = make((job[0], 1, o.turn))
+            return font, compare(json.loads((o.browser / f"{job[0]}.json").read_text(encoding="utf-8")), t)
+
+        for font, rows in pool.map(scored, [(o.seed + i, o.sides, o.turn) for i in range(o.count)]):
             for key, got, want, f in rows:
                 ok = got == want
                 right[key] += ok

@@ -12,3 +12,4 @@ dist/
 *.heic
 *.pdf
 !docs/images/*.png
+!browser/samples/*.jpg

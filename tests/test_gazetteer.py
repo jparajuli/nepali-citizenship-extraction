@@ -41,3 +41,14 @@ def test_municipality(text):
 
 def test_municipality_must_belong_to_district():
     assert match_municipality("पोखरा महानगरपालिका", "Lalitpur") is None
+
+
+@pytest.mark.parametrize("text, district, en", [
+    ("पोखरा म.न.पा.", "Kaski", "Pokhara Metropolitan City"),
+    ("धरान उ.म.न.पा.", "Sunsari", "Dharan Sub-Metropolitan City"),
+    ("गोदावरी न.पा.", "Lalitpur", "Godawari Municipality"),
+    ("कोन्ज्योसोम गा.पा.", "Lalitpur", "Konjyosom Rural Municipality"),
+])
+def test_abbreviated_kinds_are_exact(text, district, en):
+    m = match_municipality(text, district)
+    assert m.en == en and m.score == 1

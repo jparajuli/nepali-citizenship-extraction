@@ -7,3 +7,10 @@
 - `src/nagarikta/data/places.json`: provinces, districts and local units from
   [py-nepali](https://github.com/opensource-nepal/py-nepali) 1.2.0, MIT License, with small spelling and
   spacing fixes.
+
+# Third-party code and models in `browser/`
+
+- `vendor/`: [tesseract.js](https://github.com/naptha/tesseract.js) and tesseract.js-core 7.0.0, Apache License 2.0
+  (see `vendor/LICENSE`).
+- `data/*.traineddata.gz`: [Tesseract](https://github.com/tesseract-ocr/tessdata_fast) Nepali and English models, as
+  packaged by Ubuntu, Apache License 2.0.
