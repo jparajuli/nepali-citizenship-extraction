@@ -6,7 +6,7 @@
 .nc *{box-sizing:border-box}
 .nc [hidden]{display:none!important}
 .nc-title{font-weight:600;margin:0 0 10px}
-.nc-samples{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.nc-samples{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .nc-samples button{font:inherit;font-size:.82rem;line-height:1.35;color:inherit;text-align:left;background:var(--b);border:1px solid var(--l);border-radius:7px;padding:6px;cursor:pointer}
 .nc-samples button:hover{border-color:var(--a)}
 .nc-samples button[aria-pressed=true]{border-color:var(--a);box-shadow:0 0 0 1px var(--a)}
@@ -35,4 +35,7 @@
 .nc-read{color:var(--m);font-size:.84rem}
 .nc-why{color:var(--look);font-size:.84rem}
 .nc-ok{color:var(--good);font-size:.84rem}
+.nc-fix{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.nc-fix input{flex:1 1 180px;min-width:0;font:inherit;color:inherit;background:var(--b);border:1px solid var(--m);border-radius:6px;padding:7px 9px}
+.nc-fix button{font:inherit;font-weight:600;color:var(--b);background:var(--a);border:0;border-radius:6px;padding:7px 14px;cursor:pointer}
 @media (max-width:480px){.nc-pic i{border-width:1px}.nc-list li{grid-template-columns:minmax(0,1fr)}.nc-own{grid-template-columns:minmax(0,1fr)}}

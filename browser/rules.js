@@ -71,6 +71,10 @@ const LABELS = {
   _officer_en: ["Issuing Officer", "Officer's Name"],
 };
 const FORMS = Object.entries(LABELS).flatMap(([key, labels]) => labels.map(l => [key, fold(l)]));
+// Surnames that differ from a label by a letter or two.
+const SURNAMES = [fold("अधिकारी"), fold("दर्जी")];
+const isSurname = (folded, start, labelScore) => start > 0 && !!folded[start - 1] && ratio(folded[start - 1], fold("गर्ने")) < 70
+  && Math.max(...SURNAMES.map(s => ratio(folded[start], s))) >= Math.max(labelScore, 80);
 const cutoff = f => /^[\x00-\x7f]*$/.test(f) ? 88 : f.length >= 8 ? 78 : 80;
 const base = key => key.replace(/_en$/, "");
 const RELATIVES = new Set(["father_name", "mother_name", "_spouse"]);
@@ -104,7 +108,7 @@ function findAnchors(lines) {
           // A short label must fit closely: the surname खालिङ्ग is not लिङ्ग.
           if (Math.abs(form.length - joined.length) > (form.length >= 8 ? 4 : 1)) continue;
           const score = ratio(joined, form);
-          if (score >= cutoff(form)) found.push({ weight: score * form.length * (score === 100 && key === "_nationality" ? 1.25 : 1), key, line: li, start, end: end + 1, score: score / 100 });
+          if (score >= cutoff(form) && !((key === "_officer" || key === "_rank") && isSurname(folded, start, score))) found.push({ weight: score * form.length * (score === 100 && key === "_nationality" ? 1.25 : 1), key, line: li, start, end: end + 1, score: score / 100 });
         }
         if (/[:：]$/.test(line[end].text)) break;
       }

@@ -2,7 +2,7 @@
 // Nothing large is loaded until a visitor picks a sample or a photo.
 
 const here = f => new URL(f, import.meta.url).href;
-const SAMPLES = [["clear", "Clear scan"], ["tilted", "Tilted phone photo"], ["mismatch", "Details that don’t match"]];
+const SAMPLES = [["worn", "Older, worn certificate"], ["clear", "Clear scan"], ["tilted", "Tilted phone photo"], ["mismatch", "Details that don’t match"]];
 
 function el(tag, props = {}, ...children) {
   const { dataset, ...rest } = props, e = Object.assign(document.createElement(tag), rest);
@@ -24,7 +24,7 @@ function mount(root) {
   root.classList.add("nc");
   const status = el("p", { className: "nc-status", role: "status" });
   const pictures = el("div"), out = el("div", { hidden: true });
-  const summary = el("strong"), list = el("ul", { className: "nc-list" });
+  const summary = el("strong", { tabIndex: -1 }), list = el("ul", { className: "nc-list" });
   const mask = el("input", { type: "checkbox" });
   const samples = SAMPLES.map(([id, name]) => el("button", { type: "button", dataset: { id } },
     el("img", { src: here(`samples/${id}-small.jpg`), alt: "", loading: "lazy" }), name));
@@ -45,27 +45,57 @@ function mount(root) {
     return el("div", { className: "nc-pic" }, canvas);
   };
 
+  // `last.checked` holds what a person confirmed or typed, by field.
+  function count() {
+    const fields = Object.entries(last.result.fields);
+    const look = fields.filter(([key, f]) => f.review && !(key in last.checked)).length, done = Object.keys(last.checked).length;
+    summary.textContent = look ? `${look} of ${fields.length} fields need a person to look`
+      : done ? `Done: ${done} checked by you, ${fields.length - done} by the reader` : `All ${fields.length} fields look right`;
+  }
+
+  function checkForm(key, f, li) {
+    const answer = el("input", { type: "text", value: f.value === null ? "" : show(f.value), autocomplete: "off", ariaLabel: `Correct value for ${f.label}` });
+    const form = el("form", { className: "nc-fix" }, answer, el("button", { type: "submit" }, "Confirm"));
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      last.checked[key] = answer.value.trim();
+      const next = row(key, f);
+      li.box?.remove();
+      li.replaceWith(next);
+      count();
+      (list.querySelector(".nc-fix input") || summary).focus();
+    });
+    return form;
+  }
+
+  function row(key, f) {
+    const checked = key in last.checked, look = f.review && !checked;
+    const body = el("div", {}, checked && !mask.checked ? last.checked[key] || "Left empty" : show(f.value)), li = el("li", {}, el("b", {}, f.label), body);
+    if (f.text) body.append(el("div", { className: "nc-read" }, `Read as: ${f.text}`));
+    if (look) for (const why of f.reasons) body.append(el("div", { className: "nc-why" }, why));
+    else body.append(el("div", { className: "nc-ok" }, checked ? "Checked by you" : "Looks right"));
+    if (look && !mask.checked) body.append(checkForm(key, f, li));
+    const canvas = last.pictures[f.side];
+    if (canvas && f.box) {
+      const [l, t, x, b] = f.box, box = el("i", { className: look ? "look" : "" }), w = canvas.width / 100, h = canvas.height / 100;
+      Object.assign(box.style, { left: `${l / w - .4}%`, top: `${t / h - .4}%`, width: `${(x - l) / w + .8}%`, height: `${(b - t) / h + .8}%` });
+      canvas.parentNode.append(box);
+      li.box = box;
+      const on = () => box.classList.add("on"), off = () => box.classList.remove("on");
+      li.addEventListener("pointerenter", on);
+      li.addEventListener("pointerleave", off);
+      li.addEventListener("focusin", on);
+      li.addEventListener("focusout", off);
+    }
+    return li;
+  }
+
   function render() {
     const { result, maskResult } = last, r = mask.checked ? maskResult(result, "full") : result;
-    const entries = Object.entries(r.fields), look = entries.filter(([, f]) => f.review).length;
-    summary.textContent = look ? `${look} of ${entries.length} fields need a person to look` : `All ${entries.length} fields look right`;
     pictures.hidden = mask.checked;
     pictures.querySelectorAll("i").forEach(i => i.remove());
-    list.replaceChildren(...entries.map(([, f]) => {
-      const body = el("div", {}, show(f.value));
-      if (f.text) body.append(el("div", { className: "nc-read" }, `Read as: ${f.text}`));
-      if (f.review) for (const why of f.reasons) body.append(el("div", { className: "nc-why" }, why));
-      else body.append(el("div", { className: "nc-ok" }, "Looks right"));
-      const li = el("li", {}, el("b", {}, f.label), body), canvas = last.pictures[f.side];
-      if (canvas && f.box) {
-        const [l, t, x, b] = f.box, box = el("i", { className: f.review ? "look" : "" }), w = canvas.width / 100, h = canvas.height / 100;
-        Object.assign(box.style, { left: `${l / w - .4}%`, top: `${t / h - .4}%`, width: `${(x - l) / w + .8}%`, height: `${(b - t) / h + .8}%` });
-        canvas.parentNode.append(box);
-        li.addEventListener("pointerenter", () => box.classList.add("on"));
-        li.addEventListener("pointerleave", () => box.classList.remove("on"));
-      }
-      return li;
-    }));
+    list.replaceChildren(...Object.entries(r.fields).map(([key, f]) => row(key, f)));
+    count();
     out.hidden = false;
   }
 
@@ -84,7 +114,7 @@ function mount(root) {
         say(step + "…");
         if (canvas) pictures.replaceChildren(picture(canvas));
       });
-      last = { result, pictures: done, maskResult: reader.maskResult };
+      last = { result, pictures: done, maskResult: reader.maskResult, checked: {} };
       pictures.replaceChildren(...Object.values(done).map(picture));
       say(Object.values(result.fields).every(f => f.value === null) ? "No certificate details were found. Try a sharper photo taken straight from above." : "");
       render();

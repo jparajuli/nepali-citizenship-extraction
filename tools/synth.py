@@ -24,7 +24,8 @@ MALE = [("राम", "RAM"), ("हरि", "HARI"), ("कृष्ण", "KRISHN
         ("राजेन्द्र", "RAJENDRA"), ("प्रकाश", "PRAKASH"), ("ज्ञानेन्द्र", "GYANENDRA"), ("विष्णु", "BISHNU"), ("मोहम्मद", "MOHAMMAD")]
 MID = {"Female": ("कुमारी", "KUMARI"), "Male": ("बहादुर", "BAHADUR")}
 SURNAME = [("श्रेष्ठ", "SHRESTHA"), ("थापा", "THAPA"), ("गुरुङ", "GURUNG"), ("तामाङ", "TAMANG"), ("शर्मा", "SHARMA"),
-           ("यादव", "YADAV"), ("राई", "RAI"), ("चौधरी", "CHAUDHARY"), ("पौडेल", "POUDEL"), ("अन्सारी", "ANSARI")]
+           ("यादव", "YADAV"), ("राई", "RAI"), ("चौधरी", "CHAUDHARY"), ("पौडेल", "POUDEL"), ("अन्सारी", "ANSARI"),
+           ("अधिकारी", "ADHIKARI"), ("दर्जी", "DARJI")]
 MONTH = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 FONTS = {
     "sans": "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",

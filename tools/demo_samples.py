@@ -1,8 +1,9 @@
-"""Make the three invented photos for the browser demo: python tools/demo_samples.py"""
+"""Make the four invented photos for the browser demo: python tools/demo_samples.py"""
 
 import io
 import random
 from pathlib import Path
+from types import SimpleNamespace
 
 import synth
 from PIL import Image, ImageDraw, ImageFont
@@ -10,6 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 from nagarikta.bs import BSDate
 from nagarikta.gazetteer import BY_NAME
 
+WORN_SEED = 4  # chosen because the reader gets a ward number wrong here, and flags it
 OUT = Path(__file__).parent.parent / "browser" / "samples"
 
 
@@ -37,10 +39,17 @@ MISMATCH = {
     "date_of_birth": BSDate(2061, 3, 21), "father_name": ("सुरेश थापा", ""), "mother_name": ("निर्मला थापा", ""),
     "issuing_office": BY_NAME["Parsa"],
 }
+# An older typed form, from before municipalities replaced most villages.
+WORN = {
+    **BASE, "certificate_number": "48213", "full_name": ("विष्णु प्रसाद अधिकारी", ""), "sex": "Male",
+    "birth_place": (BY_NAME["Lalitpur"], SimpleNamespace(ne="लेले", en="Lele"), 6),
+    "permanent_address": (BY_NAME["Lalitpur"], SimpleNamespace(ne="ठेचो", en="Thecho"), 3),
+    "date_of_birth": BSDate(2038, 8, 16), "father_name": ("गोविन्द प्रसाद अधिकारी", ""), "mother_name": ("लक्ष्मी अधिकारी", ""),
+}
 
 
-def card(p):
-    img = synth.front(p, "sans")
+def card(p, front=synth.front):
+    img = front(p, "sans")
     font = ImageFont.truetype(synth.LATIN, 22)
     ImageDraw.Draw(img).text((60, 50), "SAMPLE - INVENTED PERSON", font=font, fill=(170, 60, 60))
     return img
@@ -52,7 +61,8 @@ card(BASE).save(clear, "JPEG", quality=92)
 (OUT / "clear.jpg").write_bytes(clear.getvalue())
 (OUT / "tilted.jpg").write_bytes(synth.photograph(card(TILTED), random.Random(12)))
 (OUT / "mismatch.jpg").write_bytes(synth.photograph(card(MISMATCH), random.Random(4)))
-for f in ("clear", "tilted", "mismatch"):
+(OUT / "worn.jpg").write_bytes(synth.photograph(card(WORN, synth.front_typed), random.Random(WORN_SEED)))
+for f in ("worn", "clear", "tilted", "mismatch"):
     img = Image.open(OUT / f"{f}.jpg")
     img.thumbnail((320, 320))
     img.save(OUT / f"{f}-small.jpg", quality=80)

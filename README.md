@@ -120,8 +120,8 @@ listed name but is always flagged. The result then has `"former": true`, as thes
 
 | Synthetic certificates | Count, seed | Fields right | Wrong and not flagged |
 |---|---|---:|---:|
-| `--layout layered` | 28, 9000 | 95.0% | 0.7% |
-| `--layout typed` | 32, 8000 | 94.7% | 0.0% |
+| `--layout layered` | 28, 9000 | 95.4% | 0.0% |
+| `--layout typed` | 32, 8000 | 95.3% | 0.0% |
 
 Before each layout was added, about half the fields were right. These figures include the issue date, which that
 side does not carry and which is therefore always reported as not found. A number without the usual form

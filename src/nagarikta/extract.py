@@ -83,6 +83,8 @@ _LABELS = {
     "_officer_en": ["Issuing Officer", "Officer's Name"],
 }
 _FORMS = [(key, fold(lab), len(lab.split())) for key, labs in _LABELS.items() for lab in labs]
+# Surnames that differ from a label by a letter or two: अधिकारीको ("the officer's") and दर्जा ("rank").
+_SURNAMES = [fold("अधिकारी"), fold("दर्जी")]
 _RELATIVES = {"father_name", "mother_name", "_spouse", "father_name_en", "mother_name_en", "_spouse_en"}
 _OFFICER = {"_officer", "_officer_en"}
 _KEEPS_CONTEXT = {"_relative_address", "_nationality", "_type", "_rank"}
@@ -121,6 +123,12 @@ def _cutoff(form):
     return 78 if len(form) >= 8 else 80
 
 
+def _is_surname(folded, start, label_score):
+    """A surname follows a given name. At the start of a line, or after गर्ने, it is the label."""
+    return (start > 0 and bool(folded[start - 1]) and fuzz.ratio(folded[start - 1], fold("गर्ने")) < 70
+            and max(fuzz.ratio(folded[start], s) for s in _SURNAMES) >= max(label_score, 80))
+
+
 def _anchors(lines):
     found = []
     for li, line in enumerate(lines):
@@ -139,6 +147,8 @@ def _anchors(lines):
                         continue
                     score = fuzz.ratio(joined, form)
                     if score >= _cutoff(form):
+                        if key in ("_officer", "_rank") and _is_surname(folded, start, score):
+                            continue
                         # Plain "citizenship" also nearly fits longer labels.
                         weight = score * len(form) * (1.25 if score == 100 and key == "_nationality" else 1)
                         found.append((weight, _Anchor(key, li, start, end + 1, score / 100)))
