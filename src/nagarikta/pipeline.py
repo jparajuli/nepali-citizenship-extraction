@@ -41,7 +41,7 @@ def process_pages(front: Page | None, back: Page | None = None, today: date | No
     today = today or datetime.now(_NEPAL).date()
     raws: dict[str, tuple[Raw, str]] = {}
     for side, page in (("front", front), ("back", back)):
-        for key, raw in extract(page).items() if page else ():
+        for key, raw in extract(page, _meaning).items() if page else ():
             raws.setdefault(key, (raw, side))
     checks = _Checks()
     fields = {key: _field(key, raws, checks, today) for key in FIELDS}
@@ -49,11 +49,14 @@ def process_pages(front: Page | None, back: Page | None = None, today: date | No
 
     for key, f in fields.items():
         if f["value"] is None and not f["text"]:
-            f["reasons"].append("Not found")
+            f["reasons"].append("Not found. Many certificates print it on the back"
+                                if key == "issue_date" and not back else "Not found")
         else:
             raw = (raws.get(key) or raws.get(key + "_en"))[0]
             if raw.agrees is False:
-                f["reasons"].append("Two readings of the photo differ")
+                f["reasons"].append("Readings of the photo differ")
+            elif raw.cut and key != "certificate_number":
+                f["reasons"].append("Part of the line could not be read")
             elif f["confidence"] < REVIEW_BELOW:
                 f["reasons"].append("Low confidence")
             elif raw.digit_conf is not None and raw.digit_conf < DIGITS_BELOW:
@@ -122,6 +125,8 @@ def _field(key, raws, checks, today):
         letters = re.sub(r"[\s.\-]", "", raw.text)
         ok = bool(re.fullmatch(r"[A-Za-z']+" if english else r"[\u0900-\u0963\u200c\u200d]+", letters)) and len(letters) > 1
         checks.add(f"{key}_text", ok, ("Name contains only letters", "Name contains something other than letters"), key, bad="warn")
+        if re.search(_ENDS_NG, raw.text):
+            checks.add(f"{key}_spelling", False, "A surname ending in ङ may have been read as ड", key, bad="warn")
     if key == "full_name" and not english and "full_name_en" in raws:
         out["latin"] = raws["full_name_en"][0].text
     if out["value"] is None:
@@ -130,18 +135,57 @@ def _field(key, raws, checks, today):
     return out
 
 
+_ENDS_NG = r"(?:गुरु|तामा|खालि)ड(?![\u0900-\u097f])"
+_USUAL_NUMBER = re.compile(r"\d{2}-\d{2}-\d{2,3}-\d{5}")
+
+
+def _meaning(key, text):
+    """How complete a reading is and what it amounts to, for comparing readings of one photo."""
+    base = key.removesuffix("_en")
+    value, complete = None, 1
+    if base in ("birth_place", "permanent_address"):
+        value = _address(text, base, _Checks())[0]
+        if value:
+            unit = value["municipality"] or {}
+            value = value["district"]["en"], unit.get("en") or unit.get("ne"), value["ward"]
+            complete = 1 + bool(unit.get("en")) + (value[2] is not None)
+    elif base == "certificate_number":
+        value = _number(text)
+        complete = int(bool(_USUAL_NUMBER.fullmatch(value or "")))
+    elif base in ("date_of_birth", "issue_date"):
+        value = parse_ad(text) if key != base else parse_bs(repair(text)[0])
+    elif base == "sex":
+        value = _sex(text)
+    return (complete, str(value)) if value else (0, fold(to_latin(text)))
+
+
 def _number(text):
     text = repair(text)[0]
+    whole = re.match(r"[\s!:|।]*(\d{2}\s*-\s*\d{2}\s*-\s*\d{2,3}\s*-\s*\d{5})(?=\s+[^\d\s]|\s*$)", text)
+    if whole:
+        text = whole.group(1)  # stray marks after a complete number
     if not re.search(r"\d", text):
         return None
     # Anything unreadable stays in, so the format check sees it.
     n = re.sub(r"[–—/.]", "-", re.sub(r"\s+", "", text))
-    return re.sub(r"-+", "-", n).strip("-")[:40]
+    n = re.sub(r"-+", "-", n).strip("-!:|।")[:40]
+    return _dashes(n) or n
+
+
+def _dashes(n):
+    """Put back a dash that was not read, if the others stand where they should."""
+    digits = n.replace("-", "")
+    if "-" not in n or not re.fullmatch(r"\d{11,12}", digits):
+        return None
+    year = len(digits) - 9
+    whole = "-".join((digits[:2], digits[2:4], digits[4:4 + year], digits[4 + year:]))
+    marks = lambda s: {len(s[:i].replace("-", "")) for i, c in enumerate(s) if c == "-"}  # noqa: E731
+    return whole if marks(n) <= marks(whole) else None
 
 
 def _number_format(n, checks):
-    checks.add("certificate_number_format", bool(re.fullmatch(r"\d{2}-\d{2}-\d{2}-\d{5}", n)),
-               ("Number has the DD-DD-YY-NNNNN form (older certificates may differ)", "Number does not have the DD-DD-YY-NNNNN form (older certificates may differ)"), "certificate_number", bad="warn")
+    checks.add("certificate_number_format", bool(_USUAL_NUMBER.fullmatch(n)),
+               ("Number has a usual form, such as DD-DD-YY-NNNNN", "Number does not have a usual form, such as DD-DD-YY-NNNNN (older certificates may differ)"), "certificate_number", bad="warn")
 
 
 def _sex(text):
@@ -165,9 +209,10 @@ def _find_district(text):
     return best
 
 
-_WARD_TAIL = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?[\s.:\-]*(\S+)\s*$", re.I)
-_WARD = re.compile(r"(?:वडा|वार्ड|Ward)\s*(?:नं|न|No)?\s*[.:]*\s*[:\-]?\s*(\d{1,2})(?!\d)", re.I)
+_WARD_TAIL = re.compile(r"(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|नँ|न|No)?|(?<!\S)(?:नं|नँ)(?![\u0900-\u097f]))[\s.:,।\-]*(\S+)\s*$", re.I)
+_WARD = re.compile(r"(?:(?:[वघबड]डा|वार्ड|Ward)\s*(?:नं|नँ|न|No)?|(?<!\S)(?:नं|नँ)(?![\u0900-\u097f]))[\s.:,।\-]*(\d{1,2})(?!\d)", re.I)
 _VDC = re.compile(r"गा\s*\.?\s*वि\s*\.?\s*स(?![\u0900-\u097f])\.?|गाउँ\s*विकास\s*समिति|(?<![A-Za-z])V\.?\s*D\.?\s*C(?![A-Za-z])\.?", re.I)
+_KIND_LINE = re.compile(r"(?<![\u0900-\u097f])(?:उ\s*\.?\s*)?(?:म\s*\.?\s*)?(?:न|गा)\s*\.?\s*पा(?![\u0900-\u097f])[\s.:]*")
 _FORM_KINDS = re.compile(r"(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:")
 
 
@@ -192,7 +237,8 @@ def _address(text, key, checks):
             if hit:
                 options.append((hit.score, n, hit))
     if options:
-        _, n, district = max(options, key=lambda o: (o[0], o[1]))
+        # "नवलपरासी" alone is ambiguous, so its second word counts even if read less well.
+        _, n, district = max(options, key=lambda o: (not o[2].ambiguous, o[0], o[1]))
         rest = tail[tokens[n - 1][1]:]
     elif m and tokens:
         rest = tail[tokens[0][1]:]
@@ -202,12 +248,19 @@ def _address(text, key, checks):
                key, bad="warn" if district else "fail")
 
     # Printed forms list the kinds before the name: "न.पा./गा.पा.: गोदावरी"
-    rest = _FORM_KINDS.sub(" ", rest)
-    local = re.sub(r"\s+", " ", rest).strip(" ,.:-/")
+    local = re.sub(r"\s+", " ", _FORM_KINDS.sub(" ", rest)).strip(" ,.:-/।|'\"“”‘’")
     unit = None
     vdc = bool(_VDC.search(local))
     if local and district and not vdc:
         unit = match_municipality(local, district.en)
+        kind = None if unit else _KIND_LINE.search(rest)
+        if kind:
+            # The name stands on its own line after its kind, perhaps with marks of a stamp around it.
+            words = rest[kind.end():].split()
+            hits = [(match_municipality(" ".join(words[:n]), district.en), n) for n in range(1, min(5, len(words) + 1))]
+            unit, n = max((h for h in hits if h[0]), key=lambda h: h[0].score, default=(None, 0))
+            if unit:
+                local = " ".join(words[:n])
     if vdc:
         checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS",
                    key, bad="info")
@@ -256,9 +309,9 @@ def _cross_checks(fields, raws, checks, today):
                    "date_of_birth", "issue_date")
 
     number = fields["certificate_number"]["value"]
-    m = re.fullmatch(r"\d{2}-\d{2}-(\d{2})-\d{5}", number or "")
+    m = re.fullmatch(r"\d{2}-\d{2}-(\d{2,3})-\d{5}", number or "")
     if m and issued:
-        checks.add("certificate_number_year", int(m.group(1)) == issued.year % 100,
+        checks.add("certificate_number_year", int(m.group(1)) == issued.year % 10 ** len(m.group(1)),
                    ("Year inside the number matches the issue date (copies may differ)", "Year inside the number differs from the issue date (copies may differ)"),
                    "certificate_number", "issue_date", bad="warn")
 

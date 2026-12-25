@@ -5,16 +5,17 @@
 
 import argparse
 import json
+import math
 import random
 import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from nagarikta.bs import MONTHS, BSDate
-from nagarikta.gazetteer import DISTRICTS
+from nagarikta.gazetteer import DISTRICTS, split_kind
 
 FEMALE = [("सीता", "SITA"), ("गीता", "GITA"), ("सरिता", "SARITA"), ("अनिता", "ANITA"), ("सुनिता", "SUNITA"),
           ("लक्ष्मी", "LAXMI"), ("पार्वती", "PARBATI"), ("निर्मला", "NIRMALA"), ("प्रतिमा", "PRATIMA"), ("रोजिना", "ROJINA")]
@@ -109,6 +110,104 @@ def front(p, font="sans"):
         [(L, "जारी मिति:", "form"), (V, f"{dev(i.year)}/{dev(i.month, 2)}/{dev(i.day, 2)}", "value")],
     ]
     return _card(rows, FONTS[font], line=80)
+
+
+KIND = {"उपमहानगरपालिका": "उ.म.न.पा.", "महानगरपालिका": "म.न.पा.", "नगरपालिका": "न.पा.", "गाउँपालिका": "गा.पा."}
+RED, STAMP = (232, 62, 48), (104, 84, 176)
+
+
+def _ink(img, xy, text, path, size, fill, gap=0):
+    """Text multiplied onto the paper, as ink is, so overlapping inks both show."""
+    layer = Image.new("RGB", img.size, "white")
+    d, f = ImageDraw.Draw(layer), ImageFont.truetype(path, size)
+    x = xy[0]
+    for word in text.split(" "):
+        face = ImageFont.truetype(LATIN, size - 6) if word.isalpha() and word.isascii() else f
+        d.text((x, xy[1]), word, font=face, fill=fill)
+        x += d.textlength(word + " ", font=face) + gap
+    return ImageChops.multiply(img, layer)
+
+
+def _emblem(size, colour, rng):
+    """A ragged round seal, roughly like the printed one."""
+    e = Image.new("RGB", (size, size), "white")
+    d, c = ImageDraw.Draw(e), size / 2
+    for n in range(90):
+        a = n / 90 * 6.283
+        r = c * rng.uniform(.8, .97)
+        d.line([(c + c * .62 * math.cos(a), c + c * .62 * math.sin(a)), (c + r * math.cos(a), c + r * math.sin(a))], fill=colour, width=3)
+    d.ellipse([c * .4, c * .4, c * 1.6, c * 1.6], outline=colour, width=3)
+    d.line([(c * .5, c * 1.2), (c * .8, c * .75), (c, c), (c * 1.25, c * .7), (c * 1.5, c * 1.2)], fill=colour, width=3)
+    return e
+
+
+def front_layered(p, font="sans", rng=None):
+    """Modelled on certificates of the 2060s BS: security text, red heading overprinted by the black
+    title, office stamp over the details, portrait and a red signature. No issue date on this side."""
+    rng = rng or random.Random(0)
+    path, W, H = FONTS[font], 1500, 1040
+    img = Image.new("RGB", (W, H), (247, 238, 226))
+    d, small = ImageDraw.Draw(img), ImageFont.truetype(FONTS["sans"], 19)
+    for n, y in enumerate(range(4, H, 26)):
+        d.text((-60 * (n % 5), y), "नेपाली नागरिकताको प्रमाण-पत्र " * 9, font=small, fill=(244, 226, 128))
+    big = FONTS["sans"].replace("Regular", "Bold")
+    for y, text in ((95, "नेपाल  सरकार"), (150, "गृह  मन्त्रालय")):
+        img = _ink(img, (720, y), text, big, 38, RED)
+    img = _ink(img, (470, 205), f"जिल्ला  प्रशासन  कार्यालय,  {p['issuing_office'].ne}", big, 44, RED)
+    seal = Image.new("RGB", (W, H), "white")
+    seal.paste(_emblem(170, RED, rng), (170, 120))
+    sx, sy = rng.randint(840, 1080), rng.randint(20, 80)
+    seal.paste(_emblem(210, STAMP, rng), (sx, sy))
+    img = ImageChops.multiply(img, seal)
+    stamp = Image.new("RGB", (W, H), "white")
+    for n, text in enumerate(["नेपाल सरकार", "गृह मन्त्रालय", "जिल्ला प्रशासन कार्यालय", p["issuing_office"].ne]):
+        stamp = _ink(stamp, (sx + 40 - 14 * len(text) // 3, sy + 225 + 56 * n), text, big, 32, STAMP)
+    img = ImageChops.multiply(img, stamp.rotate(rng.uniform(-7, 7), center=(sx + 100, sy + 300), fillcolor="white"))
+
+    d = ImageDraw.Draw(img)
+    d.rectangle([85, 355, 430, 820], outline=INK, width=4, fill=(236, 230, 220))
+    shade = np.linspace(95, 165, 370)[:, None] + np.random.default_rng(rng.randint(0, 9999)).normal(0, 8, (370, 285))
+    img.paste(Image.fromarray(shade.clip(0, 255).astype(np.uint8)).convert("RGB"), (115, 390))
+    d.ellipse([190, 420, 330, 590], fill=(188, 186, 184))
+    d.pieslice([180, 405, 340, 560], 180, 360, fill=(28, 28, 30))
+    d.pieslice([135, 600, 385, 920], 180, 360, fill=(225, 225, 225))
+    d.polygon([(245, 640), (275, 640), (290, 758), (232, 758)], fill=(25, 25, 30))
+
+    def text(x, y, s):
+        nonlocal img
+        img = _ink(img, (x, y), s, path, 32, (38, 34, 36), gap=rng.choice([0, 4]))
+
+    def place(y, label, v):
+        name, kind = split_kind(v[1].ne)
+        text(500, y, f"{label} : जिल्ला : {v[0].ne}")
+        text(665, y + 47, f"{KIND.get(kind, kind)} : {name}")
+        text(1195, y + 47, f"वडा नं. {dev(v[2])}")
+        return y + 94
+
+    def relative(y, label, name, v):
+        unit, kind = split_kind(v[1].ne)
+        text(500, y, f"{label} नाम थर : {name}")
+        text(1100, y, "नागरिकता : नेपाली")
+        text(500, y + 47, f"ठेगाना : {unit} {KIND.get(kind, kind)} - {dev(v[2])}, {v[0].ne}")
+        return y + 94
+
+    text(600, 218, "नेपाली नागरिकताको प्रमाणपत्र ।")
+    text(85, 262, f"ना.प्र.नं : {dev(p['certificate_number'])}")
+    text(500, 305, f"नाम, थर : {p['full_name'][0]}")
+    text(1195, 305, f"लिङ्ग : {'महिला' if p['sex'] == 'Female' else 'पुरुष'}")
+    y = place(352, "जन्मस्थान", p["birth_place"])
+    y = place(y, "स्थायी बासस्थान", p["permanent_address"])
+    b = p["date_of_birth"]
+    text(500, y, f"जन्ममिति : साल : {dev(b.year)}  महिना : {dev(b.month, 2)}  गते : {dev(b.day, 2)}")
+    y = relative(y + 47, "बाबुको", p["father_name"][0], p["permanent_address"])
+    y = relative(y, "आमाको", p["mother_name"][0], p["permanent_address"])
+    text(500, y, "पति/पत्नीको नाम थर : x x x")
+    text(500, y + 47, "ठेगाना : x x x")
+
+    scribble = Image.new("RGB", (W, H), "white")
+    pts = [(290 + n * 13 + rng.randint(-14, 14), 730 - n * 12 + rng.randint(-45, 45)) for n in range(26)]
+    ImageDraw.Draw(scribble).line(pts, fill=(222, 45, 60), width=4, joint="curve")
+    return ImageChops.multiply(img, scribble)
 
 
 def back(p):

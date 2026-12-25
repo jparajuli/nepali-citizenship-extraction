@@ -1,4 +1,4 @@
-// Reads {today, cases: [{front, back, second, conf, mask}]} on stdin, prints the browser rules' results.
+// Reads {today, cases: [{front, back, others, conf, mask}]} on stdin, prints the browser rules' results.
 import { readFileSync } from "node:fs";
 import { createRules, maskResult, pageFromText } from "../browser/rules.js";
 
@@ -12,7 +12,7 @@ const page = (text, conf) => {
 };
 console.log(JSON.stringify(cases.map(c => {
   const front = page(c.front, c.conf);
-  if (c.second != null) front.second = page(c.second, c.conf && [...c.conf].reverse());
+  front.others = c.others.map((t, i) => page(t, c.conf && [...c.conf.slice(i + 1), ...c.conf.slice(0, i + 1)]));
   const r = rules.process(front, page(c.back, c.conf), today);
   return c.mask ? maskResult(r, c.mask) : r;
 })));

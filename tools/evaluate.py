@@ -34,13 +34,20 @@ def value_of(key, f):
 
 
 def make(job):
-    seed, sides, turn = job
+    seed, sides, turn, layout = job
     rng = random.Random(seed)
     p = synth.person(rng)
     font = rng.choice(list(synth.FONTS))
-    front = synth.photograph(synth.front(p, font), rng, turn)
+    if layout == "layered":
+        # These carry a three-digit year in the number, and no issue date on the front.
+        a, b, _, d = p["certificate_number"].split("-")
+        p["certificate_number"] = f"{a}-{b}-{p['issue_date'].year % 1000:03d}-{d}"
+    front = synth.photograph(synth.front_layered(p, font, rng) if layout == "layered" else synth.front(p, font), rng, turn)
     back = synth.photograph(synth.back(p), rng, turn) if sides == 2 else None
-    return font, front, back, synth.truth(p)
+    t = synth.truth(p)
+    if layout == "layered":
+        t["issue_date"] = None
+    return font, front, back, t
 
 
 def compare(result, t):
@@ -58,6 +65,7 @@ def main():
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--sides", type=int, default=1, choices=(1, 2))
     a.add_argument("--turn", type=int, default=0, choices=range(4), help="quarter turns")
+    a.add_argument("--layout", choices=("plain", "layered"), default="plain", help="layered: like a real 2060s certificate")
     a.add_argument("--errors", action="store_true")
     a.add_argument("--export", type=Path, metavar="FOLDER", help="only write the fronts, for evaluate_browser.mjs")
     a.add_argument("--browser", type=Path, metavar="FOLDER", help="score the results evaluate_browser.mjs left there")
@@ -65,17 +73,17 @@ def main():
     if o.export:
         o.export.mkdir(parents=True, exist_ok=True)
         for i in range(o.count):
-            (o.export / f"{o.seed + i}.jpg").write_bytes(make((o.seed + i, 1, o.turn))[1])
+            (o.export / f"{o.seed + i}.jpg").write_bytes(make((o.seed + i, 1, o.turn, o.layout))[1])
         return
     right, slipped, flagged_ok, fonts, font_n = Counter(), Counter(), Counter(), Counter(), Counter()
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         def scored(job):
             if not o.browser:
                 return one(job)
-            font, _, _, t = make((job[0], 1, o.turn))
+            font, _, _, t = make((job[0], 1, o.turn, o.layout))
             return font, compare(json.loads((o.browser / f"{job[0]}.json").read_text(encoding="utf-8")), t)
 
-        for font, rows in pool.map(scored, [(o.seed + i, o.sides, o.turn) for i in range(o.count)]):
+        for font, rows in pool.map(scored, [(o.seed + i, o.sides, o.turn, o.layout) for i in range(o.count)]):
             for key, got, want, f in rows:
                 ok = got == want
                 right[key] += ok
@@ -86,7 +94,7 @@ def main():
                 if o.errors and not ok:
                     print(f"{'SLIPPED' if not f['review'] else 'flagged'} {font} {key}: want {want} got {got} text={f['text']} conf={f['confidence']}")
     n = o.count
-    print(f"{n} synthetic certificates, {o.sides} side(s), seed {o.seed}\n")
+    print(f"{n} synthetic certificates, {o.sides} side(s), {o.layout} layout, seed {o.seed}\n")
     print(f"{'Field':<22}{'Correct':>9}{'Slipped through':>18}{'Right but flagged':>20}")
     for k, label in FIELDS.items():
         print(f"{label:<22}{right[k] / n:>9.1%}{slipped[k] / n:>18.1%}{flagged_ok[k] / n:>20.1%}")

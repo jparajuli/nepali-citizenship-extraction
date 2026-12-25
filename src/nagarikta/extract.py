@@ -24,7 +24,8 @@ class Word:
 @dataclass
 class Page:
     lines: list[list[Word]] = field(default_factory=list)
-    second: "Page | None" = None  # an independent second reading of the same photo
+    others: "list[Page]" = field(default_factory=list)  # more readings of the same photo
+    heading: "Page | None" = None  # the red heading, read by itself
 
     @property
     def text(self):
@@ -38,7 +39,8 @@ class Raw:
     label_score: float
     box: tuple[int, int, int, int] | None = None
     digit_conf: float | None = None  # the least certain word with a digit in it
-    agrees: bool | None = None  # did a second reading say the same? None: there was none
+    cut: bool = False  # unclear words after the value were left out
+    agrees: bool | None = None  # did another reading say the same? None: there was none
 
 
 def page_from_text(text: str) -> Page:
@@ -62,6 +64,7 @@ _LABELS = {
     "issue_date": ["जारी मिति", "जारी गरेको मिति"],
     "_spouse": ["पतिको नाम थर", "पत्नीको नाम थर", "पति/पत्नीको नाम थर", "पति/पत्नीको नाम"],
     "_relative_address": ["ठेगाना"],
+    "_nationality": ["नागरिकता"],
     "_type": ["नागरिकताको किसिम", "नागरिकताको प्रकार"],
     "_officer": ["नागरिकता जारी गर्ने अधिकारीको", "जारी गर्ने अधिकारीको नाम थर", "प्रमाणपत्र जारी गर्ने अधिकारी",
                  "अधिकारीको नाम थर", "अधिकारीको"],
@@ -82,9 +85,11 @@ _LABELS = {
 _FORMS = [(key, fold(lab), len(lab.split())) for key, labs in _LABELS.items() for lab in labs]
 _RELATIVES = {"father_name", "mother_name", "_spouse", "father_name_en", "mother_name_en", "_spouse_en"}
 _OFFICER = {"_officer", "_officer_en"}
-_KEEPS_CONTEXT = {"_relative_address", "_type", "_rank"}
+_KEEPS_CONTEXT = {"_relative_address", "_nationality", "_type", "_rank"}
 _MULTILINE = {"birth_place", "permanent_address", "date_of_birth", "issue_date"}
 _MAX_LINES = 3
+_NAMES = {"full_name", "father_name", "mother_name"}
+_ONE_PHRASE = {"certificate_number", "full_name", "sex", "father_name", "mother_name"}
 
 
 @dataclass
@@ -128,11 +133,14 @@ def _anchors(lines):
                 if len(joined) > 40:
                     break
                 for key, form, _ in _FORMS:
-                    if abs(len(form) - len(joined)) > 4:
+                    # A short label must fit closely: the surname खालिङ्ग is not लिङ्ग.
+                    if abs(len(form) - len(joined)) > (4 if len(form) >= 8 else 1):
                         continue
                     score = fuzz.ratio(joined, form)
                     if score >= _cutoff(form):
-                        found.append((score * len(form), _Anchor(key, li, start, end + 1, score / 100)))
+                        # Plain "citizenship" also nearly fits longer labels.
+                        weight = score * len(form) * (1.25 if score == 100 and key == "_nationality" else 1)
+                        found.append((weight, _Anchor(key, li, start, end + 1, score / 100)))
                 if line[end].text.endswith((":", "：")):
                     break  # a label never runs past its colon
     found.sort(key=lambda x: (-x[0], x[1].end - x[1].start))
@@ -147,7 +155,7 @@ def _anchors(lines):
 
 def _clean(words):
     text = " ".join(w.text for w in words)
-    return re.sub(r"\s+", " ", text).strip(" \t:：.,;|।-–—_'\"")
+    return re.sub(r"\s+", " ", text).strip(" \t:：.,;|।-–—_'\"“”‘’")
 
 
 def _value(lines, a, nxt):
@@ -166,6 +174,29 @@ def _value(lines, a, nxt):
     return [w for row in rows for w in row]
 
 
+def _touching(line, start):
+    """The words just before a label. A mark further off, such as part of a picture, is not among them."""
+    out = []
+    for i in range(start - 1, -1, -1):
+        a, b = line[i].box, line[i + 1].box
+        if a and b and b[0] - a[2] > 1.5 * (b[3] - b[1]):
+            break
+        out.append(line[i])
+    return out
+
+
+def _one_phrase(words):
+    """Drop unclear marks that follow after a wide gap, and a piece of the label left in front of a colon."""
+    for i, w in enumerate(words[:-1]):
+        if w.text.endswith((":", "：")) and i < 2 and len(fold(w.text)) <= 3:
+            return _one_phrase(words[i + 1:])
+    for i in range(1, len(words)):
+        a, b = words[i - 1].box, words[i].box
+        if a and b and b[0] - a[2] > 2.5 * (a[3] - a[1]) and max(w.conf or 0 for w in words[i:]) < 0.7:
+            return words[:i]
+    return words
+
+
 def _box(words):
     boxes = [w.box for w in words if w.box]
     if not boxes:
@@ -182,17 +213,43 @@ def _conf(words):
     return round((sum(confs) / len(confs) + min(confs)) / 2, 3)
 
 
-def extract(page: Page) -> dict[str, Raw]:
-    first = _extract(page)
-    if page.second is None:
-        return first
-    second = _extract(page.second)
+def _same_text(key, text):
+    return 0, fold(to_latin(text))
+
+
+def extract(page: Page, meaning=_same_text) -> dict[str, Raw]:
+    """`meaning(key, text)` gives how complete a reading is and what it amounts to.
+
+    Readings that amount to the same agree. A complete one is preferred, but not trusted, over others.
+    """
+    out = _extract(page)
+    if page.others:
+        out = _vote([out] + [_extract(p) for p in page.others], meaning)
+    if page.heading and "issuing_office" not in out:
+        found = _extract(page.heading)
+        out.update({k: found[k] for k in ("issuing_office",) if k in found})
+    return out
+
+
+def _vote(readings, meaning):
     out = {}
-    for key in {**first, **second}:
-        a, b = first.get(key), second.get(key)
-        best = max((r for r in (a, b) if r), key=lambda r: round((r.conf or 0) * r.label_score, 6))
-        same = bool(a and b) and fold(to_latin(a.text)) == fold(to_latin(b.text))
-        out[key] = replace(best, agrees=same)
+    for key in dict.fromkeys(k for r in readings for k in r):
+        said = {}
+        for r in readings:
+            if key in r:
+                said.setdefault(meaning(key, r[key].text), []).append(r[key])
+        # The most complete, then most votes, then the most certain; the first reading wins a tie.
+        weight = lambda r: round((r.conf or 0) * r.label_score, 6)  # noqa: E731
+        _, group = max(said.items(), key=lambda s: (s[0][0], len(s[1]), max(map(weight, s[1]))))
+        best, agrees = max(group, key=weight), len(group) > 1
+        if key.removesuffix("_en") in _NAMES:
+            # Readings lose words far more often than they invent them.
+            longer = [r[key] for r in readings if key in r and (r[key].conf or 0) > 0.6
+                      and r[key].text.startswith(best.text + " ")]
+            if longer:
+                best, agrees = max(longer, key=lambda r: len(r.text)), False
+        out[key] = replace(best, agrees=agrees,
+                           cut=any(r[key].cut for r in readings if key in r))
     return out
 
 
@@ -206,7 +263,7 @@ def _extract(page: Page) -> dict[str, Raw]:
         skip = False
         if base == "full_name":
             before = anchors[i - 1] if i and anchors[i - 1].line == a.line else None
-            loose = "" if before else "".join(fold(w.text) for w in lines[a.line][: a.start])
+            loose = "" if before else "".join(fold(w.text) for w in _touching(lines[a.line], a.start))
             # "????? नाम थर" is somebody's name, but not knowably the holder's.
             skip = context == "officer" or len(loose) >= 2
         elif base == "certificate_number":
@@ -219,9 +276,12 @@ def _extract(page: Page) -> dict[str, Raw]:
             context = None
         if skip or a.key.startswith("_") or a.key in out:
             continue
-        words = _value(lines, a, nxt)
+        words, cut = _value(lines, a, nxt), False
+        if base in _ONE_PHRASE:
+            every, words = words, _one_phrase(words)
+            cut = bool(re.search(r"[\u0904-\u0939]", " ".join(w.text for w in every[every.index(words[-1]) + 1:]))) if words else False
         text = _clean(words)
         if text:
             out[a.key] = Raw(text, _conf(words), a.score, _box(words), min(
-                (w.conf for w in words if w.conf is not None and re.search(r"\d", w.text)), default=None))
+                (w.conf for w in words if w.conf is not None and re.search(r"\d", w.text)), default=None), cut)
     return out

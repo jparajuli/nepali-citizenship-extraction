@@ -44,6 +44,21 @@ def test_photo(person, turn):
 
 
 @needs_ocr
+def test_layered_certificate():
+    """Security print, a red heading, a purple stamp and a signature over the details, as on real ones."""
+    rng = random.Random(7)
+    p = synth.person(rng)
+    f = client.post("/api/extract", files={"front": ("a.jpg", synth.photograph(synth.front_layered(p, "sans", rng), rng, 0))}).json()["fields"]
+    t = synth.truth(p)
+    assert f["full_name"]["value"] == t["full_name"]
+    assert f["mother_name"]["value"] == t["mother_name"]
+    assert f["date_of_birth"]["value"]["bs"] == t["date_of_birth"]
+    assert f["permanent_address"]["value"]["municipality"]["en"] == p["permanent_address"][1].en
+    assert f["issuing_office"]["value"]["en"] == p["issuing_office"].en
+    assert "on the back" in f["issue_date"]["reasons"][0]
+
+
+@needs_ocr
 def test_masked_photo_returns_no_picture(person):
     r = client.post("/api/extract", files={"front": ("a.jpg", photo(person))}, data={"images": "true", "mask": "full"})
     assert "images" not in r.json()

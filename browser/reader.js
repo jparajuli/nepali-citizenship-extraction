@@ -39,7 +39,7 @@ export async function load() {
   }
 }
 
-async function toGray(blob) {
+async function toPlanes(blob) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(blob);
@@ -57,9 +57,13 @@ async function toGray(blob) {
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(bitmap, 0, 0, c.width, c.height);
   bitmap.close();
-  const rgba = ctx.getImageData(0, 0, c.width, c.height).data, data = new Uint8ClampedArray(c.width * c.height);
-  for (let i = 0; i < data.length; i++) data[i] = (rgba[4 * i] * 299 + rgba[4 * i + 1] * 587 + rgba[4 * i + 2] * 114) / 1000;
-  return { data, w: c.width, h: c.height };
+  const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+  const planes = [0, 1, 2].map(p => {
+    const data = new Uint8ClampedArray(c.width * c.height);
+    for (let i = 0; i < data.length; i++) data[i] = rgba[4 * i + p];
+    return data;
+  });
+  return { planes, w: c.width, h: c.height };
 }
 
 function clean(message) {
@@ -119,25 +123,52 @@ async function ocr(canvas, lang) {
 
 const quality = page => page.lines.flat().reduce((s, w) => s + (w.conf > .5 && w.text.length > 1 ? w.conf * w.text.length : 0), 0);
 
+const resize = (page, ratio) => ({
+  lines: page.lines.map(l => l.map(w => ({ ...w, box: w.box.map(v => Math.round((v - BORDER) * ratio + BORDER)) }))),
+});
+
+// Words read from a laid-out picture, back in their lines and positions.
+function putBack(page, places) {
+  const lines = new Map();
+  for (const w of page.lines.flat()) {
+    const cy = (w.box[1] + w.box[3]) / 2, at = places.find(p => p[0] <= cy && cy < p[1]);
+    if (!at) continue;
+    const [, , li, dx, dy] = at;
+    if (!lines.has(li)) lines.set(li, []);
+    lines.get(li).push({ ...w, box: [w.box[0] + dx, w.box[1] + dy, w.box[2] + dx, w.box[3] + dy] });
+  }
+  return { lines: [...lines.keys()].sort((a, b) => a - b).map(k => lines.get(k).sort((a, b) => a.box[0] - b.box[0])) };
+}
+
 async function readPhoto(blob, onStep) {
   onStep("Straightening the photo");
-  const gray = await toGray(blob);
+  const layered = await clean({ photo: await toPlanes(blob), ask: "overprinted" });
+  const views = layered ? ["black", "all"] : ["all", "black"];
   let best = null;
-  for (const turns of [0, 2, 1, 3]) {
-    const image = await clean({ ...(best ? {} : { gray }), turns, longSide: LONG });
-    const canvas = toCanvas(image);
-    onStep(turns ? "Trying the photo another way up" : "Reading the text", turns ? null : canvas);
+  search: for (const view of views) for (const turns of [0, 2, 1, 3]) {
+    const canvas = toCanvas(await clean({ turns, longSide: LONG, view }));
+    onStep(turns ? "Trying the photo another way up" : "Reading the text", best ? null : canvas);
     const page = await ocr(canvas, "nep+eng"), found = Object.keys(extract(page)), score = [found.length, quality(page)];
-    if (!best || score[0] > best.score[0] || (score[0] === best.score[0] && score[1] > best.score[1])) best = { score, page, canvas, turns, found };
-    if (found.length >= 4) break;
+    if (!best || score[0] > best.score[0] || (score[0] === best.score[0] && score[1] > best.score[1])) best = { score, page, canvas, turns, view, found };
+    if (found.length >= 4) break search;
   }
-  onStep("Reading it again to double-check", best.canvas);
-  const english = best.found.filter(k => k.endsWith("_en")).length * 2 > best.found.length;
-  const small = await clean({ turns: best.turns, longSide: SECOND });
-  const second = await ocr(toCanvas(small), english ? "eng" : "nep");
-  const ratio = (best.canvas.width - 2 * BORDER) / (small.w - 2 * BORDER);
-  for (const w of second.lines.flat()) w.box = w.box.map(v => Math.round((v - BORDER) * ratio + BORDER));
-  best.page.second = second;
+  const { page, canvas, turns, view } = best;
+  onStep("Reading it again to double-check", canvas);
+  const lang = best.found.filter(k => k.endsWith("_en")).length * 2 > best.found.length ? "eng" : "nep";
+  const words = p => p.lines.map(l => l.filter(w => [...w.text].length > 1 && w.conf > 0.3).map(w => w.box));
+  const lineByLine = async (how, lines) => {
+    const laid = await clean({ turns, ...how, lines: words(lines) });
+    return laid ? putBack(await ocr(toCanvas(laid), lang), laid.places) : ocr(toCanvas(await clean({ turns, ...how })), lang);
+  };
+  // Both sizes of picture have the same border, which does not grow with them.
+  const ratio = LONG / SECOND;
+  if (view === "all") page.others = [resize(await ocr(toCanvas(await clean({ turns, longSide: SECOND, view })), lang), ratio)];
+  else {
+    page.others = [await lineByLine({ longSide: LONG, view }, page)];
+    // A third reading, of a softer and smaller picture, decides between two that differ.
+    if (Object.values(extract(page)).some(r => !r.agrees)) page.others.push(resize(await lineByLine({ longSide: SECOND, view: "soft" }, resize(page, 1 / ratio)), ratio));
+  }
+  if (best.score[0] && !extract(page).issuing_office) page.heading = await ocr(toCanvas(await clean({ turns, longSide: LONG, view: "red" })), lang);
   return best;
 }
 
