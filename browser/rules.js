@@ -354,11 +354,11 @@ const USUAL_NUMBER = /^\d{2}-\d{2}-\d{2,3}-\d{5}$/;
 const OLD_KINDS = /(?<!\S)\S{0,3}[\s.]*वि[सव\s.\/,;:?'\-]{0,9}उ[मनेि्\s.,:;?'\-]{0,10}[पम]ा[\s.:,'"]*/;
 const OLD_DATE = /^[^\u0900-\u097f\w]*(\S*?\d\S*?)\s*[सपञ]ा[लत][^\u0900-\u097f\w]*(.*?)[^\u0900-\u097f\w]*[मस][हि]ि?ह?[नच]ा[^\u0900-\u097f\w]*(.*?)$/;
 // One key for a place name in Nepali or English letters. See romanise.py.
-const CONSONANTS = Object.fromEntries([..."कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"].map((c, i) => [c, "k kh g gh ng ch ch j jh n t th d dh n t th d dh n p f v v m y r l v s s s h".split(" ")[i]]));
-const VOWELS = { "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+export const CONSONANTS = Object.fromEntries([..."कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"].map((c, i) => [c, "k kh g gh ng ch ch j jh n t th d dh n t th d dh n p f v v m y r l v s s s h".split(" ")[i]]));
+export const VOWELS = { "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
   "\u093e": "a", "\u093f": "i", "\u0940": "i", "\u0941": "u", "\u0942": "u", "\u0943": "ri", "\u0947": "e", "\u0948": "ai", "\u094b": "o", "\u094c": "au",
   "\u0902": "n", "\u0901": "n", "\u0903": "", "\u094d": "", "\u093c": "" };
-const ENGLISH = [[/chh/g, "ch"], [/sh/g, "s"], [/ph/g, "f"], [/bh/g, "v"], [/b/g, "v"], [/wo(?=[rt])/g, "v"], [/w/g, "v"], [/x/g, "ks"],
+export const ENGLISH = [[/chh/g, "ch"], [/sh/g, "s"], [/ph/g, "f"], [/bh/g, "v"], [/b/g, "v"], [/wo(?=[rt])/g, "v"], [/w/g, "v"], [/x/g, "ks"],
   [/z/g, "j"], [/ee/g, "i"], [/oo/g, "u"], [/ou/g, "au"], [/m(?=[vpf])/g, "n"]];
 export function sound(name) {
   let out = [...name].map(c => CONSONANTS[c] || (VOWELS[c] ?? c)).join("").toLowerCase().replace(/[^a-z]/g, "");

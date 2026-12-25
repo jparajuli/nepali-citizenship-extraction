@@ -189,4 +189,19 @@ export function read(photos, onStep = () => {}) {
   queue = run.catch(() => {});
   return run;
 }
+
+/** Words on a typed form in English letters, read twice. Returns {pages: [page, page], picture}. */
+export function readWords(blob, onStep = () => {}) {
+  const run = queue.then(async () => {
+    onStep("Straightening the form");
+    await clean({ photo: await toPlanes(blob), ask: "overprinted" });
+    const picture = toCanvas(await clean({ turns: 0, longSide: LONG, view: "all" }));
+    onStep("Reading the form", picture);
+    const first = await ocr(picture, "eng");
+    const second = await ocr(toCanvas(await clean({ turns: 0, longSide: SECOND, view: "all" })), "eng");
+    return { pages: [first, second], picture };
+  });
+  queue = run.catch(() => {});
+  return run;
+}
 export { maskResult };

@@ -4,14 +4,14 @@
 const here = f => new URL(f, import.meta.url).href;
 const SAMPLES = [["worn", "Older, worn certificate"], ["clear", "Clear scan"], ["tilted", "Tilted phone photo"], ["mismatch", "Details that don’t match"]];
 
-function el(tag, props = {}, ...children) {
+export function el(tag, props = {}, ...children) {
   const { dataset, ...rest } = props, e = Object.assign(document.createElement(tag), rest);
   Object.assign(e.dataset, dataset);
   e.append(...children);
   return e;
 }
 
-function show(v) {
+export function show(v) {
   if (v === null) return "Not found";
   if (typeof v !== "object") return String(v);
   if (v.bs) return `${v.bs} BS (${v.ad} AD)`;

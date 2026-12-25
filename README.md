@@ -140,6 +140,16 @@ Then open <http://localhost:8200>. It follows the same rules as the Python versi
 checks on about 600 certificates, but uses its own photo clean-up and a WebAssembly build of Tesseract. On
 12 synthetic photos of each it got 96.7% (layered) and 95.0% (typed) of fields right. To repeat that, see `tools/evaluate_browser.mjs`.
 
+## Customer file check (prototype)
+
+`browser/kyc.js` compares a typed KYC form with a citizenship certificate, line by line, and shows both strips of
+paper. It exists only in the browser version and only for one invented English form; another form needs its own list
+of lines in `browser/kyc-rules.js`. Names are compared across Nepali and English letters. Only an agreement counts
+as a match: anything close, unclear or missing goes to a person.
+
+On 16 invented form photos, compared with correct certificate details, all 8 planted errors were flagged. So were 14 of
+the 144 lines without need. This says nothing about real forms, and handwriting does not work.
+
 ## Limits
 
 - **Handwriting is not reliable.** The OCR engine is made for print. Handwritten fields should be
