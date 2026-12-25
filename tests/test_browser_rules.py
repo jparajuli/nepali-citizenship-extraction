@@ -58,7 +58,7 @@ def older(p, rng):
     """An old form: a plain number without its label, villages, and the date's words after its numbers."""
     synth.make_older(p, rng)
     d = synth.dev
-    place = lambda v: f"जिल्ला : {v[0].ne}\nगा.वि.स./उ.म.न.पा. {v[1]} वडा {d(v[2])}"  # noqa: E731
+    place = lambda v: f"जिल्ला : {v[0].ne}\nगा.वि.स./उ.म.न.पा. {v[1].ne} वडा {d(v[2])}"  # noqa: E731
     b = p["date_of_birth"]
     return "\n".join([
         f"{d(p['certificate_number'])}{rng.choice(['', '/३', ' ।'])} नेपाली नागरिकताको प्रमाणपत्र",
@@ -131,6 +131,6 @@ def test_browser_rules_match_python():
 
 
 def test_browser_data_is_the_same():
-    for name in ("places.json", "bs_months.csv"):
+    for name in ("places.json", "bs_months.csv", "former_units.json"):
         root = HERE.parent
         assert (root / "browser/data" / name).read_bytes() == (root / "src/nagarikta/data" / name).read_bytes()

@@ -349,7 +349,20 @@ const STARTS_JNY = /(?<![\u0900-\u097f])जान(?:[ेुी]|(?![\u0900-\u097
 const USUAL_NUMBER = /^\d{2}-\d{2}-\d{2,3}-\d{5}$/;
 const OLD_KINDS = /(?<!\S)\S{0,3}[\s.]*वि[सव\s.\/,;:?'\-]{0,9}उ[मनेि्\s.,:;?'\-]{0,10}[पम]ा[\s.:,'"]*/;
 const OLD_DATE = /^[^\u0900-\u097f\w]*(\S*?\d\S*?)\s*[सपञ]ा[लत][^\u0900-\u097f\w]*(.*?)[^\u0900-\u097f\w]*[मस][हि]ि?ह?[नच]ा[^\u0900-\u097f\w]*(.*?)$/;
+// One key for a place name in Nepali or English letters. See romanise.py.
+const CONSONANTS = Object.fromEntries([..."कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"].map((c, i) => [c, "k kh g gh ng ch ch j jh n t th d dh n t th d dh n p f v v m y r l v s s s h".split(" ")[i]]));
+const VOWELS = { "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+  "\u093e": "a", "\u093f": "i", "\u0940": "i", "\u0941": "u", "\u0942": "u", "\u0943": "ri", "\u0947": "e", "\u0948": "ai", "\u094b": "o", "\u094c": "au",
+  "\u0902": "n", "\u0901": "n", "\u0903": "", "\u094d": "", "\u093c": "" };
+const ENGLISH = [[/chh/g, "ch"], [/sh/g, "s"], [/ph/g, "f"], [/bh/g, "v"], [/b/g, "v"], [/wo(?=[rt])/g, "v"], [/w/g, "v"], [/x/g, "ks"],
+  [/z/g, "j"], [/ee/g, "i"], [/oo/g, "u"], [/ou/g, "au"], [/m(?=[vpf])/g, "n"]];
+export function sound(name) {
+  let out = [...name].map(c => CONSONANTS[c] || (VOWELS[c] ?? c)).join("").toLowerCase().replace(/[^a-z]/g, "");
+  for (const [spelling, one] of ENGLISH) out = out.replace(spelling, one);
+  return out.replace(/(?<=.)a/g, "").replace(/y/g, "i").replace(/(.)\1+/g, "$1");
+}
 const VDC = /गा\s*\.?\s*वि\s*\.?\s*स(?![\u0900-\u097f])\.?|गाउँ\s*विकास\s*समिति|(?<![A-Za-z])V\.?\s*D\.?\s*C(?![A-Za-z])\.?/i;
+const VDC_ALL = new RegExp(VDC.source, "gi");
 const FORM_KINDS = /(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4}(?:\s*\/\s*(?:[\u0900-\u097f]{1,3}\s*\.\s*){1,4})*:/g;
 
 function expandKind(text) {
@@ -379,7 +392,7 @@ function best(key, forms, cut, margin) {
 }
 
 /** places: data/places.json, calendar: text of data/bs_months.csv. Returns {process(front, back, today)}. */
-export function createRules(places, calendar) {
+export function createRules(places, calendar, formerUnits) {
   const months = new Map(calendar.trim().split(/\r?\n/).slice(1).map(r => r.split(",").map(Number)).map(r => [r[0], r.slice(1, 13)]));
   const firstYear = Math.min(...months.keys()), epoch = Date.UTC(1918, 3, 13);
   const districts = places.map(d => ({ ...d, en: d.en === "Chitawan" ? "Chitwan" : d.en }));
@@ -390,6 +403,13 @@ export function createRules(places, calendar) {
   const matchDistrict = text => {
     const key = fold(text);
     return key.length >= 2 ? best(key, districtForms, 78, 6) : null;
+  };
+  const formerForms = new Map(Object.entries(formerUnits).map(([d, names]) => [d, names.map(n => [sound(n), { en: n, ne: "" }])]));
+  const undivided = Object.fromEntries(Object.entries(SPLIT).flatMap(([whole, [, parts]]) => parts.map(p => [p, whole])));
+  // A village or town from before 2073 BS. The list has English names only, and is not complete.
+  const matchFormer = (text, district) => {
+    const key = sound(text);
+    return key.length >= 2 ? best(key, formerForms.get(undivided[district] || district) || [], 78, 8) : null;
   };
   function matchMunicipality(text, district) {
     const units = (SPLIT[district] ? SPLIT[district][1] : [district]).flatMap(n => byName.get(n)?.municipalities || []);
@@ -573,8 +593,15 @@ export function createRules(places, calendar) {
         }
       }
     }
-    if (vdc || (oldForm && local && !unit)) checks.add(`${key}_municipality`, false, vdc ? "Village development committee: replaced by a new local unit in 2073 BS"
-      : "Older form, which may name a village development committee: not in the current list", [key], "info");
+    let former = null;
+    if (local && district && (vdc || oldForm)) {
+      former = matchFormer(local.replace(VDC_ALL, " ").replace(/\s+/g, " ").replace(/^[ ,.:\-/]+|[ ,.:\-/]+$/g, ""), district.en);
+      if (former && unit && unit.score > former.score) former = null;
+      else if (former) unit = null;
+    }
+    if (vdc || (oldForm && local && !unit)) checks.add(`${key}_municipality`, former?.score === 1, ["Village or town is in the list of units before 2073 BS",
+      former ? `Village or town is close to ${former.en} in the list of units before 2073 BS, but not the same`
+        : "Village or town is not in the list of units before 2073 BS, which is not complete"], [key], "warn");
     else checks.add(`${key}_municipality`, !!unit, ["Municipality belongs to the district", "Municipality is not in the current list for this district"], [key], "warn");
     checks.add(`${key}_ward`, wardNo !== null && wardNo >= 1 && wardNo <= 35, ["Ward number is between 1 and 35", "Ward number is missing or not between 1 and 35"], [key], "warn");
     if (!district) return [null, 0];
@@ -582,9 +609,9 @@ export function createRules(places, calendar) {
     return [{
       district: { en: district.en, ne: district.ne },
       province: d ? { en: d.province_en, ne: d.province_ne } : null,
-      municipality: unit ? { en: unit.en, ne: unit.ne } : local ? { en: null, ne: expandKind(local) } : null,
+      municipality: unit ? { en: unit.en, ne: unit.ne } : former ? { en: former.en, ne: expandKind(local), former: true } : local ? { en: null, ne: expandKind(local) } : null,
       ward: wardNo,
-    }, district.score * (unit ? unit.score : 1)];
+    }, district.score * (unit || former ? (unit || former).score : 1)];
   }
 
   function readDate(text, key, english, checks, today) {

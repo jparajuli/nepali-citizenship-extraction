@@ -63,7 +63,9 @@ def test_sides_disagree(front, back):
     ("२७-०१-७५-०४५२१", "१२३४", "certificate_number_format", "warn"),
     ("२७-०१-७५-०४५२१", "२७-०१-७१-०४५२१", "certificate_number_year", "warn"),
     ("गोदावरी नगरपालिका", "पोखरा महानगरपालिका", "permanent_address_municipality", "warn"),
-    ("गोदावरी नगरपालिका", "लुभु गा.वि.स.", "permanent_address_municipality", "info"),
+    ("गोदावरी नगरपालिका", "लुभु गा.वि.स.", "permanent_address_municipality", "ok"),  # a village until 2073 BS
+    ("गोदावरी नगरपालिका", "लुमु गा.वि.स.", "permanent_address_municipality", "warn"),
+    ("गोदावरी नगरपालिका", "कखगघ गा.वि.स.", "permanent_address_municipality", "warn"),
     ("जिल्ला ललितपुर, गोदावरी नगरपालिका", "जिल्ला नवलपरासी, सुनवल गा.वि.स.", "permanent_address_district", "warn"),
     ("जिल्ला ललितपुर, गोदावरी", "जिल्ला क्षत्रझ, गोदावरी", "permanent_address_district", "fail"),
     ("सीता कुमारी", "सीता १२ कुमारी", "full_name_text", "warn"),
@@ -72,7 +74,7 @@ def test_checks(front, old, new, check, expected):
     assert old in front
     r = run(front.replace(old, new))
     assert status(r, check) == expected
-    assert r["needs_review"] == (expected != "info")
+    assert r["needs_review"] == (expected not in ("info", "ok"))
 
 
 def test_turning_sixteen_uses_the_day_not_the_year(front):

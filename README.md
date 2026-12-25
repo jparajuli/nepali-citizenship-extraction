@@ -114,12 +114,14 @@ re-reads line by line.
 
 Older forms are filled in by typewriter on dotted lines, often worn, with the answers higher than the labels and
 the number away from its label. The tool adjusts to faded ink, removes the dotted lines, brings each row to one
-height, and reads it with two different models. Villages that no longer exist as units are given as read.
+height, and reads it with two different models. Villages and towns that existed before 2073 BS are looked up by sound in a list of
+3,680 of them, which has English names only and lacks some. An exact match counts as confirmed; a close one gives the
+listed name but is always flagged. The result then has `"former": true`, as these are not current units.
 
 | Synthetic certificates | Count, seed | Fields right | Wrong and not flagged |
 |---|---|---:|---:|
 | `--layout layered` | 28, 9000 | 95.0% | 0.7% |
-| `--layout typed` | 32, 7500 | 95.3% | 0.3% |
+| `--layout typed` | 32, 8000 | 94.7% | 0.0% |
 
 Before each layout was added, about half the fields were right. These figures include the issue date, which that
 side does not carry and which is therefore always reported as not found. A number without the usual form

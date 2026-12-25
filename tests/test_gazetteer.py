@@ -1,6 +1,6 @@
 import pytest
 
-from nagarikta.gazetteer import DISTRICTS, match_district, match_municipality
+from nagarikta.gazetteer import DISTRICTS, match_district, match_former, match_municipality
 
 
 def test_complete():
@@ -52,3 +52,23 @@ def test_municipality_must_belong_to_district():
 def test_abbreviated_kinds_are_exact(text, district, en):
     m = match_municipality(text, district)
     assert m.en == en and m.score == 1
+
+
+@pytest.mark.parametrize("text, district, name", [
+    ("मातातीर्थ", "Kathmandu", "Matatirtha"), ("हरिसिद्धि", "Lalitpur", "Harisiddhi"), ("धापासी", "Kathmandu", "Dhapasi")])
+def test_former_village(text, district, name):
+    m = match_former(text, district)
+    assert (m.en, m.score) == (name, 1)
+
+
+def test_former_village_misread_is_close_but_not_exact():
+    m = match_former("मातीतीर्थ", "Kathmandu")
+    assert m.en == "Matatirtha" and m.score < 1
+
+
+def test_former_village_of_another_district_is_not_matched():
+    assert match_former("मातातीर्थ", "Jhapa") is None
+
+
+def test_former_village_in_a_district_divided_since():
+    assert match_former("Kawasoti", "Nawalparasi") == match_former("Kawasoti", "Nawalparasi East")

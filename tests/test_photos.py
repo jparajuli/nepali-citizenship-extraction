@@ -72,7 +72,8 @@ def test_older_typed_certificate():
     assert f["father_name"]["value"] == t["father_name"]
     assert f["date_of_birth"]["value"]["bs"] == t["date_of_birth"]
     home = f["permanent_address"]["value"]
-    assert (home["district"]["en"], home["municipality"]["ne"], home["ward"]) == (p["permanent_address"][0].en, *p["permanent_address"][1:])
+    assert (home["district"]["en"], home["municipality"]["en"], home["ward"]) == tuple(t["permanent_address"].values())
+    assert home["municipality"]["former"]
 
 
 @needs_ocr

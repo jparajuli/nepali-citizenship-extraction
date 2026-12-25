@@ -24,10 +24,10 @@ function engine(lang) {
 }
 
 function loadRules() {
-  return rules ??= Promise.all([fetch(here("data/places.json")), fetch(here("data/bs_months.csv"))])
-    .then(async ([p, c]) => {
-      if (!p.ok || !c.ok) throw new Error("rules");
-      return createRules(await p.json(), await c.text());
+  return rules ??= Promise.all([fetch(here("data/places.json")), fetch(here("data/bs_months.csv")), fetch(here("data/former_units.json"))])
+    .then(async ([p, c, f]) => {
+      if (!p.ok || !c.ok || !f.ok) throw new Error("rules");
+      return createRules(await p.json(), await c.text(), await f.json());
     }).catch(e => { rules = undefined; throw e; });
 }
 

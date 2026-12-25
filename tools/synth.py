@@ -9,6 +9,7 @@ import math
 import random
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -64,7 +65,7 @@ def person(rng):
 
 
 def truth(p):
-    place = lambda v: {"district": v[0].en, "municipality": getattr(v[1], "en", v[1]), "ward": v[2]}
+    place = lambda v: {"district": v[0].en, "municipality": v[1].en, "ward": v[2]}
     return {**p, "full_name": p["full_name"][0], "father_name": p["father_name"][0], "mother_name": p["mother_name"][0],
             "birth_place": place(p["birth_place"]), "permanent_address": place(p["permanent_address"]),
             "issuing_office": p["issuing_office"].en,
@@ -210,13 +211,22 @@ def front_layered(p, font="sans", rng=None):
     return ImageChops.multiply(img, scribble)
 
 
-VILLAGES = ["रामकोट", "बालम्बु", "दहचोक", "सतुंगल", "मातातीर्थ", "ठेचो", "लुभु", "थानकोट", "सीतापाइला", "इचंगु", "धापासी", "जोरपाटी"]
+VILLAGES = {  # with the English name in the list of former units; None: missing there
+    "Kathmandu": [("रामकोट", "Ramkot"), ("मातातीर्थ", "Matatirtha"), ("सतुंगल", "Satungal"), ("थानकोट", "Thankot"),
+                  ("सीतापाइला", "Sitapaila"), ("धापासी", "Dhapasi"), ("जोरपाटी", "Jorpati"), ("दहचोक", None)],
+    "Lalitpur": [("ठेचो", "Thecho"), ("लुभु", "Lubhu"), ("चापागाउँ", "Chapagaun"), ("इमाडोल", "Imadol"), ("हरिसिद्धि", "Harisiddhi"),
+                 ("खोकना", "Khokana"), ("सुनाकोठी", "Sunakothi"), ("लेले", "Lele"), ("झरुवारासी", "Jharuwarasi")],
+    "Nuwakot": [("थानसिङ", "Thansing"), ("रात्माटे", "Ratmate"), ("बेलकोट", "Belkot"), ("मदनपुर", "Madanpur"), ("तारुका", "Taruka")],
+}
 
 
 def make_older(p, rng):
     """Turn a person's details into those of an older certificate: villages, and a plain number."""
     for key in ("birth_place", "permanent_address"):
-        p[key] = (p[key][0], rng.choice(VILLAGES), p[key][2] % 9 + 1)
+        district = rng.choice(sorted(VILLAGES))
+        ne, en = rng.choice(VILLAGES[district])
+        p[key] = (next(d for d in DISTRICTS if d.en == district), SimpleNamespace(ne=ne, en=en or ne), p[key][2] % 9 + 1)
+    p["issuing_office"] = p["permanent_address"][0]
     p["certificate_number"] = str(rng.randint(10000, 999999))
 
 
@@ -260,14 +270,14 @@ def front_typed(p, font="sans", rng=None):
     for name, key in (("जन्मस्थान  जिल्ला :", "birth_place"), ("स्थायी  वासस्थान  :  जिल्ला  :", "permanent_address")):
         v = p[key]
         row(y, (415, name, 960 if key != "birth_place" else 780, v[0].ne, 1390))
-        row(y + 60, (415, "गा.वि.स./उ.म.न.पा.", 830, v[1], 1170), (1185, "वडा", 1310, dev(v[2]), 1390))
+        row(y + 60, (415, "गा.वि.स./उ.म.न.पा.", 830, v[1].ne, 1170), (1185, "वडा", 1310, dev(v[2]), 1390))
         y += 120
     b = p["date_of_birth"]
     row(y, (415, "जन्ममिति  :", 720, dev(b.year), 830), (836, "साल", 985, dev(b.month, 2), 1110), (1120, "महिना", 1270, dev(b.day, 2), 1320), (1326, "गते", 0, "", 0))
     home = p["permanent_address"]
     for who, key in (("बाबुको", "father_name"), ("आमाको", "mother_name")):
         row(y + 60, (415, f"{who}  नाम  थर  :", 780, p[key][0], 1390))
-        row(y + 120, (415, "ठेगाना  :", 580, f"{home[1]}-{dev(home[2])}, {home[0].ne}", 930), (950, "नागरिकता", 1165, "नेपाली", 1390))
+        row(y + 120, (415, "ठेगाना  :", 580, f"{home[1].ne}-{dev(home[2])}, {home[0].ne}", 930), (950, "नागरिकता", 1165, "नेपाली", 1390))
         y += 120
     scribble = Image.new("RGB", (W, H), "white")
     pts = [(330 + n * 11 + rng.randint(-14, 14), 830 - n * 9 + rng.randint(-40, 40)) for n in range(26)]

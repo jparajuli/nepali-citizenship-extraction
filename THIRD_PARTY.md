@@ -7,6 +7,9 @@
 - `src/nagarikta/data/places.json`: provinces, districts and local units from
   [py-nepali](https://github.com/opensource-nepal/py-nepali) 1.2.0, MIT License, with small spelling and
   spacing fixes.
+- `src/nagarikta/data/former_units.json`: villages and towns from before 2073 BS, from
+  [nepal-js](https://github.com/ramanic/Nepal.js) 1.1.3 by Raman Lamichhane, MIT License. Only names and districts are
+  used. It keeps one district for a name that several districts share, so some villages are missing.
 
 # Third-party code and models in `browser/`
 

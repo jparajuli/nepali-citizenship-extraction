@@ -8,6 +8,7 @@ from importlib.resources import files
 
 from rapidfuzz import fuzz
 
+from .romanise import sound
 from .text import fold
 
 
@@ -117,6 +118,22 @@ def split_kind(text: str) -> tuple[str, str]:
         if m:
             return text[: m.start()].strip(), m.group(1)
     return text.strip(), ""
+
+
+def _load_former():
+    names = json.loads(files(__package__).joinpath("data/former_units.json").read_text(encoding="utf-8"))
+    return {d: tuple((sound(n), Match(n, "", 1.0)) for n in units) for d, units in names.items()}
+
+
+_FORMER = _load_former()
+_UNDIVIDED = {part: whole for whole, (_, parts) in SPLIT.items() for part in parts}
+
+
+@cache
+def match_former(text: str, district: str) -> Match | None:
+    """A village or town from before 2073 BS. The list has English names only, and is not complete."""
+    key = sound(text)
+    return _best(key, _FORMER.get(_UNDIVIDED.get(district, district), ()), 78, 8) if len(key) >= 2 else None
 
 
 @cache

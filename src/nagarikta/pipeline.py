@@ -9,7 +9,7 @@ from rapidfuzz import fuzz
 from .bs import BSDate, from_ad, parse_ad, parse_bs
 from .digits import repair, to_devanagari, to_latin
 from .extract import Page, Raw, extract, page_from_text
-from .gazetteer import BY_NAME, expand_kind, match_district, match_municipality
+from .gazetteer import BY_NAME, expand_kind, match_district, match_former, match_municipality
 from .text import fold
 
 REVIEW_BELOW = 0.80
@@ -189,7 +189,7 @@ def _family_name(raws):
             raws[key] = replace(raw, text=raw.text[: -len(word)] + others[0]), side
 
 
-_NAME_KEYS = {"full_name", "father_name", "mother_name"}
+_NAME_KEYS = ("full_name", "father_name", "mother_name")
 
 
 def _meaning(key, text):
@@ -323,10 +323,19 @@ def _address(text, key, checks):
             unit, n = max((h for h in hits if h[0]), key=lambda h: h[0].score, default=(None, 0))
             if unit:
                 local = " ".join(words[:n])
+    former = None
+    if local and district and (vdc or old_form):
+        former = match_former(re.sub(r"\s+", " ", _VDC.sub(" ", local)).strip(" ,.:-/"), district.en)
+        if former and unit and unit.score > former.score:
+            former = None
+        elif former:
+            unit = None
     if vdc or (old_form and local and not unit):
-        checks.add(f"{key}_municipality", False, "Village development committee: replaced by a new local unit in 2073 BS" if vdc
-                   else "Older form, which may name a village development committee: not in the current list",
-                   key, bad="info")
+        exact = former is not None and former.score == 1
+        checks.add(f"{key}_municipality", exact, (
+            "Village or town is in the list of units before 2073 BS",
+            f"Village or town is close to {former.en} in the list of units before 2073 BS, but not the same" if former
+            else "Village or town is not in the list of units before 2073 BS, which is not complete"), key, bad="warn")
     else:
         checks.add(f"{key}_municipality", unit is not None, ("Municipality belongs to the district", "Municipality is not in the current list for this district"), key, bad="warn")
     checks.add(f"{key}_ward", ward_no is not None and 1 <= ward_no <= 35, ("Ward number is between 1 and 35", "Ward number is missing or not between 1 and 35"), key, bad="warn")
@@ -337,10 +346,11 @@ def _address(text, key, checks):
         value = {
             "district": {"en": district.en, "ne": district.ne},
             "province": {"en": d.province_en, "ne": d.province_ne} if d else None,
-            "municipality": {"en": unit.en, "ne": unit.ne} if unit else ({"en": None, "ne": expand_kind(local)} if local else None),
+            "municipality": {"en": unit.en, "ne": unit.ne} if unit
+            else {"en": former.en, "ne": expand_kind(local), "former": True} if former else ({"en": None, "ne": expand_kind(local)} if local else None),
             "ward": ward_no,
         }
-    match = (district.score if district else 0) * (unit.score if unit else 1)
+    match = (district.score if district else 0) * ((unit or former).score if unit or former else 1)
     return value, match
 
 

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createRules, maskResult, pageFromText } from "../browser/rules.js";
 
 const data = new URL("../src/nagarikta/data/", import.meta.url);
-const rules = createRules(JSON.parse(readFileSync(new URL("places.json", data))), readFileSync(new URL("bs_months.csv", data), "utf8"));
+const rules = createRules(JSON.parse(readFileSync(new URL("places.json", data))), readFileSync(new URL("bs_months.csv", data), "utf8"),
+  JSON.parse(readFileSync(new URL("former_units.json", data))));
 const { today, cases } = JSON.parse(readFileSync(0, "utf8"));
 const page = (text, conf) => {
   const p = pageFromText(text);
